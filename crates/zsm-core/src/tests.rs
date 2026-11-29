@@ -2,6 +2,7 @@
 
 use crate::backup;
 use crate::compat;
+use crate::disk;
 use crate::integrity;
 use crate::paths::Paths;
 use crate::store::{RunningPolicy, Store};
@@ -735,6 +736,76 @@ fn snapshot_check_detects_a_deliberately_torn_copy() {
         "the oracle accepted a copy torn by hand (integrity_check says: {})",
         integrity.detail
     );
+}
+
+#[test]
+fn disk_targets_refuse_anything_but_a_plain_name() {
+    let cli = std::path::Path::new(r"D:\zcode\cli");
+    // a corrupted or hostile id must never turn into a path outside its own
+    // session folders - nor into the shared folders that live under exec/
+    for id in [
+        "", ".", "..", r"..\..\Windows", r"C:\Windows", "/etc", "a/b", r"a\b", "a:b", "bash-startup",
+        "shell-snapshots",
+    ] {
+        assert!(disk::targets(cli, id).is_empty(), "{id:?} must not produce paths");
+    }
+    let ok = disk::targets(cli, "sess_abc-123_x");
+    assert_eq!(ok.len(), 6);
+    assert!(ok.iter().all(|p| p.starts_with(cli)));
+}
+
+#[test]
+fn disk_walk_stops_at_the_depth_cap() {
+    let root = temp_dir();
+    let _cleanup = Cleanup(root.clone());
+    let mut cur = root.clone();
+    for i in 0..80u32 {
+        cur = cur.join("d");
+        std::fs::create_dir_all(&cur).unwrap();
+        if i % 10 == 0 {
+            std::fs::write(cur.join("f"), "x").unwrap();
+        }
+    }
+    let (_, files) = disk::walk(&root, 0);
+    // files sit at levels 1, 11, ..., 71; nothing below level 64 is visited
+    assert_eq!(files, 7);
+}
+
+/// A junction inside a session folder that points elsewhere (here: back up the
+/// tree) is neither followed into a cycle while sizing, nor followed when the
+/// session's files are removed.
+#[cfg(windows)]
+#[test]
+fn disk_walk_and_remove_do_not_follow_a_junction_cycle() {
+    use std::os::windows::process::CommandExt;
+    let root = temp_dir();
+    let _cleanup = Cleanup(root.clone());
+    let cli = root.join("cli");
+    let session = cli.join("exec").join("sess_x");
+    std::fs::create_dir_all(session.join("out")).unwrap();
+    std::fs::write(session.join("out").join("a.txt"), "12345").unwrap();
+    std::fs::write(cli.join("shared.txt"), "keep me").unwrap();
+    let mk = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(session.join("loop"))
+        .arg(&cli)
+        .creation_flags(0x0800_0000)
+        .output()
+        .unwrap();
+    if !mk.status.success() {
+        eprintln!("skipping: mklink /J failed: {}", String::from_utf8_lossy(&mk.stderr));
+        return;
+    }
+
+    // sizing terminates and still sees the session's own file
+    let (_, files) = disk::walk(&session, 0);
+    assert!(files >= 1);
+
+    // removing the session takes its folder - and nothing the junction points at
+    let (_, _, errors) = disk::remove(&disk::targets(&cli, "sess_x"));
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(!session.exists());
+    assert!(cli.join("shared.txt").is_file(), "deleted through the junction");
 }
 
 #[test]

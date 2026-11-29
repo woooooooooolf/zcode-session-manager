@@ -220,8 +220,8 @@ fn settings_write_error(e: std::io::Error) -> ApiError {
 }
 
 #[cfg(test)]
-mod path_tests {
-    use super::clean_path;
+mod input_tests {
+    use super::{clean_path, is_openable_url};
 
     #[test]
     fn clean_path_accepts_copied_and_typed_paths() {
@@ -232,6 +232,30 @@ mod path_tests {
         assert_eq!(clean_path("   "), "");
         // quotes in the middle are none of our business
         assert_eq!(clean_path("C:\\a\"b"), "C:\\a\"b");
+    }
+
+    #[test]
+    fn only_plain_https_urls_reach_the_shell() {
+        assert!(is_openable_url("https://github.com/woooooooooolf/zcode-session-manager"));
+        assert!(is_openable_url("https://example.com/a/b?x=1&y=2#frag"));
+        for bad in [
+            "http://example.com",
+            "file:///C:/Windows",
+            "https://example.com/%TEMP%",
+            "https://example.com/\"&calc",
+            "https://example.com/`calc`",
+            "https://example.com/a b",
+            "https://example.com/!x",
+            "https://example.com/^x",
+            "https://example.com/<x>",
+            "https://example.com/|x",
+            "https://example.com/\n",
+            "https://例え.jp",
+            "https://",
+            "",
+        ] {
+            assert!(!is_openable_url(bad), "{bad:?} must not be passed to cmd");
+        }
     }
 }
 
@@ -436,17 +460,37 @@ fn changelog_text() -> String {
     include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../CHANGELOG.md")).to_string()
 }
 
+/// The URLs `open_external` hands to the shell. `cmd /C start` gives the whole
+/// line to the command interpreter, which expands `%VAR%` even inside quotes
+/// and reads a quote as the end of an argument. So the URL is passed as one
+/// quoted argument and may consist of characters cmd cannot read as syntax or
+/// expansion only. Today only the constant GitHub link is opened; this is
+/// what keeps a future caller from turning data into a command.
+fn is_openable_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    // a host to open, and nothing cmd could read as syntax or expansion
+    url.len() <= 2048
+        && rest.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && url
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-._~:/?#[]@$&'()*+,;=".contains(c))
+}
+
 /// Open an https URL in the system browser.
 #[tauri::command]
 fn open_external(url: String) -> Result<(), String> {
-    if !url.starts_with("https://") {
-        return Err("only https:// urls are allowed".into());
+    if !is_openable_url(&url) {
+        return Err("only plain https:// urls can be opened".into());
     }
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         std::process::Command::new("cmd")
-            .args(["/C", "start", "", &url])
+            .args(["/V:OFF", "/C", "start", ""])
+            // one quoted argument: cmd does not interpret & | < > inside quotes
+            .raw_arg(format!("\"{url}\""))
             .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
             .spawn()
             .map_err(|e| e.to_string())?;
