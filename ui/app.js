@@ -784,14 +784,36 @@ function renderPollSel() {
   sel.value = String(current);
 }
 
+/// Unit currently held by #idleUnit (minutes per unit). A `change` event fires
+/// after the <select> already shows the NEW unit, so the previous one is kept
+/// here to convert the typed value. "1" = index.html's first <option> (minutes).
+let idleUnitShown = "1";
+
 /// Threshold display: pick the largest unit that divides the stored minutes
-/// evenly (days → hours → minutes); switching units re-derives the value,
-/// saving converts back to minutes.
+/// evenly (days → hours → minutes); saving converts back to minutes.
 function renderIdleSetting() {
   const m = (STATE && STATE.settings && STATE.settings.idleMinutes) || 60;
   const unit = m % 1440 === 0 ? "1440" : m % 60 === 0 ? "60" : "1";
   $("idleUnit").value = unit;
   $("idleValue").value = String(m / Number(unit));
+  idleUnitShown = unit;
+}
+
+/// Switching the unit keeps the duration and re-expresses the typed value in
+/// the new unit. Deliberately NOT renderIdleSetting(): that rebuilds from the
+/// SAVED value and would snap the select right back (the old bug).
+function onIdleUnitChange() {
+  const next = $("idleUnit").value;
+  const text = $("idleValue").value;
+  const value = (Number(text) * Number(idleUnitShown)) / Number(next);
+  // 7 significant digits: every whole minute of the 1 min .. 365 d range
+  // survives (at 100+ days the last digit is worth 0.07 min; 6 digits already
+  // rounded 100.001 d to the wrong minute), float noise like 1/24 d is
+  // stripped, so unit round-trips do not drift.
+  $("idleValue").value = text !== "" && Number.isFinite(value)
+    ? String(Number(value.toPrecision(7)))
+    : text;
+  idleUnitShown = next;
 }
 
 function bindSettings() {
@@ -825,7 +847,7 @@ function bindSettings() {
       $("dirMsg").textContent = errText(e);
     }
   });
-  $("idleUnit").addEventListener("change", renderIdleSetting);
+  $("idleUnit").addEventListener("change", onIdleUnitChange);
   $("saveIdleBtn").addEventListener("click", async () => {
     const factor = Number($("idleUnit").value);
     const raw = Number($("idleValue").value);
