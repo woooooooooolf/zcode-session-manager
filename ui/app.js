@@ -502,6 +502,7 @@ function renderTable() {
       if (cb.checked) SELECTED.add(s.id);
       else SELECTED.delete(s.id);
       updateSelInfo();
+      updateCheckAll();
     });
     tdCheck.appendChild(cb);
     tr.appendChild(tdCheck);
@@ -555,8 +556,21 @@ function renderTable() {
 
     body.appendChild(tr);
   }
-  $("checkAll").checked = rows.length > 0 && rows.every((s) => SELECTED.has(s.id));
+  updateCheckAll();
   updateSelInfo();
+}
+
+/// The header box speaks for the visible rows a click on it can act on. While
+/// ZCode runs some rows are not deletable and never get selected, so "every
+/// visible row is selected" never became true: the box snapped back unchecked
+/// after selecting and the next click re-selected instead of clearing.
+function updateCheckAll() {
+  const selectable = visibleSessions().filter((s) => rowDeletable(s));
+  const chosen = selectable.filter((s) => SELECTED.has(s.id)).length;
+  const all = $("checkAll");
+  all.checked = selectable.length > 0 && chosen === selectable.length;
+  all.indeterminate = chosen > 0 && chosen < selectable.length;
+  all.disabled = BUSY || selectable.length === 0;
 }
 
 function updateSelInfo() {

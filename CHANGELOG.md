@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/); tags are
 - 删除执行期间进入忙状态：行内“删除”、“删除选中”与刷新按钮禁用，工具栏显示“正在删除…”，无法再次发起删除（原先确认框一关闭，窗口看起来毫无反应，可以并发触发第二次删除）。删除失败后也会重新加载列表，不再显示磁盘上已经不存在的会话；扫描失败时清空残留的勾选。
 - 删除结果对话框如实报告回滚：完整性校验失败并自动恢复成功时，原先显示“删除完成”、在红色提示框里写“完整性校验通过”，还列出已被恢复回去的行数。现在标题为“删除未生效：已从备份恢复”，不再显示删除统计，恢复日志可展开查看；恢复后仍未通过校验时会显示具体错误；“自动恢复失败”的提示不再以绿色呈现，“删除失败”的标题有了警示色。
 - 英文界面每行的“删除”按钮显示不出来：操作列固定为 116px，而英文的 View + Delete 需要约 105.5px，超出 96px 的内容区，被裁成省略号（中文恰好放得下）。操作列加宽到 132px，中英文在最小窗口宽度下都完整显示（在 WebView2 引擎中实测）。
+- 受限模式下的表头全选：列表里有不可删除的会话时，点表头复选框后它总是弹回未勾选状态，再点也无法取消，只能逐行手动取消。现在表头只针对可操作的行：全选后显示勾选、再点即清除，部分勾选时显示半选状态；手动勾选单行时表头也会同步刷新。
 <!-- en -->
 ### Changed
 - README (zh/en) repositioned: ZCode now ships native deletion on the "Archived sessions"
@@ -35,6 +36,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/); tags are
 - A running deletion now puts the window into a busy state: the per-row Delete, Delete selected and Refresh controls are disabled, the toolbar shows "Deleting…", and no second deletion can be started (the confirm dialog used to close at once and leave the window looking idle, so a second delete could run concurrently). The list is also reloaded after a failed deletion instead of still showing sessions that are gone from disk, and a failed scan clears the stale selection.
 - The result dialog reports a rollback as what it is. When the integrity check failed and the automatic restore succeeded, it showed "Deletion complete", an "integrity check passed" line inside the red warning box and the statistics of rows that had just been put back. The title is now "Deletion rolled back: restored from backup", the deletion statistics are dropped, the restore log is expandable, a restore that still leaves the database failing shows its errors, the "automatic restore failed" line is no longer rendered in green, and the "Deletion failed" title actually gets the danger colour.
 - In the English UI the per-row Delete button was not visible: the Actions column is fixed at 116px and "View" + "Delete" need ~105.5px of its 96px content box, so Delete was clipped to an ellipsis (Chinese just fits). The column is now 132px; both languages show both buttons down to the minimum window width (measured in the WebView2 engine).
+- Header select-all in limited mode: with non-deletable rows in the list the header checkbox snapped back to unchecked after selecting, and the next click re-selected instead of clearing - rows had to be unticked one by one. It now speaks for the rows it can act on: checked after select-all, cleared by the next click, indeterminate when only some are chosen, and it follows manual row ticks too.
 
 ## [1.6.1] - 2026-11-13
 <!-- zh -->
