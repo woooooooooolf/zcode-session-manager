@@ -258,6 +258,16 @@ fn set_prefs(
     mgr.settings()
 }
 
+/// Theme + language for the first paint. `app_state` also runs the
+/// compatibility and integrity checks - a full scan of both databases - and
+/// takes the better part of a second; the UI asks for these first so the
+/// window never shows the default light theme and English chrome while that
+/// is in flight.
+#[tauri::command]
+fn get_prefs(mgr: State<AppMgr>) -> Settings {
+    mgr.settings()
+}
+
 /// Keep the native window title in sync with the UI language.
 #[tauri::command]
 fn set_window_title(app: AppHandle, title: String) -> Result<(), String> {
@@ -409,6 +419,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             app_state,
+            get_prefs,
             set_zcode_dir,
             detect_zcode_dir,
             set_prefs,

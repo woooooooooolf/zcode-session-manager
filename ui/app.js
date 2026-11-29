@@ -97,17 +97,25 @@ function el(tag, cls, text) {
 
 // ---------- boot ----------
 
+let BOOT_PREFS = null; // settings read at boot, before the state arrives
+
 document.addEventListener("DOMContentLoaded", async () => {
+  // Theme and language come from a cheap settings read, so the first paint is
+  // already right. app_state (requested by refresh() below) runs the compat
+  // and integrity checks on both databases; waiting for it used to flash the
+  // light theme and the English chrome on every launch - and it was requested
+  // twice (once here, once by refresh()).
   try {
-    STATE = await invoke("app_state");
+    BOOT_PREFS = await invoke("get_prefs");
   } catch (e) {
-    STATE = null;
+    BOOT_PREFS = null;
     console.error(e);
   }
-  CURRENT_LANG = detectLang(STATE && STATE.settings ? STATE.settings.language : null);
-  applyTheme(STATE && STATE.settings ? STATE.settings.theme : null);
+  CURRENT_LANG = detectLang(BOOT_PREFS ? BOOT_PREFS.language : null);
+  applyTheme(BOOT_PREFS ? BOOT_PREFS.theme : null);
   applyI18n();
   applyWindowTitle();
+  $("langBtn").title = t("lang.label");
   renderAbout();
   renderHelp();
   renderFilterGroup();
@@ -215,7 +223,11 @@ let pollTimer = null;
 
 function startPolling() {
   clearInterval(pollTimer);
-  const secs = (STATE && STATE.settings && STATE.settings.pollSeconds) || 4;
+  // before the state has arrived the interval is only known from the boot read
+  const secs =
+    (STATE && STATE.settings && STATE.settings.pollSeconds) ||
+    (BOOT_PREFS && BOOT_PREFS.pollSeconds) ||
+    4;
   pollTimer = setInterval(async () => {
     if (!STATE) return;
     try {
@@ -310,6 +322,7 @@ function renderAll() {
   renderTable();
   renderFooter();
   renderSettings();
+  renderAbout(); // the version comes from the state
 }
 
 // ---------- banners / footer ----------
@@ -975,7 +988,9 @@ function renderAbout() {
   const card = el("div", "about-card");
 
   card.appendChild(el("div", "about-name", t("about.appName")));
-  card.appendChild(el("div", "about-version", `V${(STATE && STATE.appVersion) || "1.0.0"}`));
+  // unknown until the state has arrived: better blank than a made-up version
+  const version = STATE && STATE.appVersion ? `V${STATE.appVersion}` : "";
+  card.appendChild(el("div", "about-version", version));
 
   const author = el("div", "about-line");
   author.appendChild(el("span", "about-k", t("about.author")));

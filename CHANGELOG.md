@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/); tags are
 - 删除结果对话框如实报告回滚：完整性校验失败并自动恢复成功时，原先显示“删除完成”、在红色提示框里写“完整性校验通过”，还列出已被恢复回去的行数。现在标题为“删除未生效：已从备份恢复”，不再显示删除统计，恢复日志可展开查看；恢复后仍未通过校验时会显示具体错误；“自动恢复失败”的提示不再以绿色呈现，“删除失败”的标题有了警示色。
 - 英文界面每行的“删除”按钮显示不出来：操作列固定为 116px，而英文的 View + Delete 需要约 105.5px，超出 96px 的内容区，被裁成省略号（中文恰好放得下）。操作列加宽到 132px，中英文在最小窗口宽度下都完整显示（在 WebView2 引擎中实测）。
 - 受限模式下的表头全选：列表里有不可删除的会话时，点表头复选框后它总是弹回未勾选状态，再点也无法取消，只能逐行手动取消。现在表头只针对可操作的行：全选后显示勾选、再点即清除，部分勾选时显示半选状态；手动勾选单行时表头也会同步刷新。
+- 启动时不再闪一下浅色主题和英文界面：主题与语言现在来自一次轻量的设置读取，先于耗时的状态加载（其中包含对两个数据库的完整性检查，实测约 0.7 秒）应用。启动流程原先还会把状态请求发两次，现在只发一次。
 <!-- en -->
 ### Changed
 - README (zh/en) repositioned: ZCode now ships native deletion on the "Archived sessions"
@@ -37,6 +38,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/); tags are
 - The result dialog reports a rollback as what it is. When the integrity check failed and the automatic restore succeeded, it showed "Deletion complete", an "integrity check passed" line inside the red warning box and the statistics of rows that had just been put back. The title is now "Deletion rolled back: restored from backup", the deletion statistics are dropped, the restore log is expandable, a restore that still leaves the database failing shows its errors, the "automatic restore failed" line is no longer rendered in green, and the "Deletion failed" title actually gets the danger colour.
 - In the English UI the per-row Delete button was not visible: the Actions column is fixed at 116px and "View" + "Delete" need ~105.5px of its 96px content box, so Delete was clipped to an ellipsis (Chinese just fits). The column is now 132px; both languages show both buttons down to the minimum window width (measured in the WebView2 engine).
 - Header select-all in limited mode: with non-deletable rows in the list the header checkbox snapped back to unchecked after selecting, and the next click re-selected instead of clearing - rows had to be unticked one by one. It now speaks for the rows it can act on: checked after select-all, cleared by the next click, indeterminate when only some are chosen, and it follows manual row ticks too.
+- No more flash of the light theme and English chrome at launch: the theme and language now come from a cheap settings read that is applied before the slow state load (which includes the integrity check of both databases, ~0.7 s measured). The boot sequence also used to request the state twice; it now does once.
 
 ## [1.6.1] - 2026-11-13
 <!-- zh -->
