@@ -25,7 +25,7 @@ let SELECTED = new Set();
 let BUSY = false; // a deletion is in flight: buttons greyed, no refresh, no second run
 let LAST_RESULT = null; // backup dir of the last delete, for "open folder"
 let SCAN_ERROR = null;
-let FILTER = new Set(); // categories: active/archived/pinned/child/ghost (empty = all)
+let FILTER = new Set(); // categories: active/archived/deleted/pinned/child/ghost (empty = all)
 let SORT = { key: "updated", dir: "desc" };
 const DEFAULT_DIR = { title: "asc", project: "asc", updated: "desc", messages: "desc", size: "desc" };
 
@@ -157,7 +157,12 @@ document.addEventListener("keydown", (e) => {
 });
 
 // the WebView2 default context menu has no use in this app
-document.addEventListener("contextmenu", (e) => e.preventDefault());
+// the WebView2 default context menu has no use in this app - except in the
+// text fields, where Paste is exactly what a copied path needs
+document.addEventListener("contextmenu", (e) => {
+  if (e.target.closest("input, textarea")) return;
+  e.preventDefault();
+});
 
 function bindHeader() {
   // language: two options only, so the button simply toggles
@@ -203,6 +208,7 @@ async function switchLang(lang) {
   renderAbout();
   renderHelp();
   renderFilterGroup();
+  renderPollSel(); // its option labels are built from t(), not data-i18n
   renderTable();
   // dynamically generated chrome must follow the language too
   renderBanners();
@@ -345,7 +351,16 @@ function renderBanners() {
     b.appendChild(ul);
     box.appendChild(b);
   }
-  const corrupt = (STATE.integrity || []).filter((d) => d.state !== "ok");
+  // "unavailable" because the file is not there is not a failed integrity
+  // check: saying "restore from the backup" for a missing database misleads
+  for (const c of (STATE.integrity || []).filter(
+    (d) => d.state === "unavailable" && /not found/i.test(d.detail)
+  )) {
+    add("error", t("banner.missing", { db: c.db }));
+  }
+  const corrupt = (STATE.integrity || []).filter(
+    (d) => d.state !== "ok" && !(d.state === "unavailable" && /not found/i.test(d.detail))
+  );
   if (corrupt.length) {
     const b = el("div", "banner error", t("banner.corrupt"));
     const ul = el("ul", "banner-detail");
@@ -360,7 +375,11 @@ function renderBanners() {
 
 function renderFooter() {
   $("footerPath").textContent = STATE && STATE.dbPath ? STATE.dbPath : "";
-  $("footerCount").textContent = STATE ? t("footer.sessions", { n: SESSIONS.length }) : "";
+  $("footerCount").textContent = STATE
+    ? SESSIONS.length === 1
+      ? t("footer.session_one")
+      : t("footer.sessions", { n: SESSIONS.length })
+    : "";
 }
 
 // ---------- filter / sort ----------
@@ -686,7 +705,11 @@ async function openDetail(id) {
 async function openDeleteDialog(ids) {
   if (BUSY) return;
   if (!coreOpsAllowed()) {
-    toast(STATE && STATE.zcodeRunning ? t("banner.limited", { n: fmtDuration(60) }) : t("banner.compat"));
+    // the same reason the banner gives. coreOpsAllowed() never depends on
+    // ZCode running, so this used to blame limited mode for a schema or
+    // integrity problem - with a hard-coded 1 hour.
+    const broken = (STATE.integrity || []).some((d) => d.state !== "ok");
+    toast(!STATE ? t("err.no_backend") : broken ? t("banner.corrupt") : t("banner.compat"));
     return;
   }
   $("confirmTitle").textContent = t("del.title");
@@ -1098,10 +1121,12 @@ async function openChangelog() {
             ? sec.lines.zh
             : sec.lines.en;
     let list = null;
+    let lastItem = null;
     for (const line of pick) {
       if (line.startsWith("###")) {
         body.appendChild(el("h5", "cl-sub", line.replace(/^#+\s*/, "")));
         list = null;
+        lastItem = null;
       } else if (line.startsWith("- ") || line.startsWith("* ")) {
         if (!list) {
           list = el("ul", "about-list");
@@ -1110,11 +1135,19 @@ async function openChangelog() {
         const li = el("li");
         appendInline(li, line.replace(/^[-*]\s*/, ""));
         list.appendChild(li);
+        lastItem = li;
       } else if (!line.startsWith("#")) {
-        const p = el("p", "small");
-        appendInline(p, line);
-        body.appendChild(p);
-        list = null;
+        if (lastItem) {
+          // a wrapped bullet: the source breaks long bullets over several
+          // lines, and each line used to become a paragraph of its own
+          // (the English notes were a list plus a trail of fragments)
+          lastItem.appendChild(document.createTextNode(" "));
+          appendInline(lastItem, line);
+        } else {
+          const p = el("p", "small");
+          appendInline(p, line);
+          body.appendChild(p);
+        }
       }
     }
   });
