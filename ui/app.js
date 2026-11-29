@@ -153,7 +153,10 @@ document.addEventListener("click", (e) => {
   closePopovers();
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") closePopovers();
+  if (e.key === "Escape") {
+    closePopovers();
+    hideToast();
+  }
 });
 
 // the WebView2 default context menu has no use in this app
@@ -631,15 +634,20 @@ function bindToolbar() {
 
 // ---------- detail dialog ----------
 
+let detailSeq = 0; // the latest "View" click is the one that gets to fill the dialog
+
 async function openDetail(id) {
+  // A slow answer for a session clicked earlier used to overwrite the one
+  // opened after it (responses were applied in arrival order).
+  const seq = ++detailSeq;
   let detail;
   try {
     detail = await invoke("session_detail", { id });
   } catch (e) {
-    toast(errText(e));
+    if (seq === detailSeq) toast(errText(e));
     return;
   }
-  if (!detail) return;
+  if (!detail || seq !== detailSeq) return;
   $("detailTitle").textContent = detail.title || detail.id;
   $("detailMeta").textContent = `${detail.id} · ${detail.directory || "-"} · ${fmtTime(detail.createdMs)}`;
   const body = $("detailBody");
@@ -656,6 +664,9 @@ async function openDetail(id) {
     );
     let rendered = false;
     for (const p of m.parts) {
+      // not an object (a bare JSON null, a string): nothing to render from it;
+      // the generic fallback below shows it instead of throwing the dialog away
+      if (!p || typeof p !== "object") continue;
       if (p.type === "text" && p.text) {
         block.appendChild(el("p", "msg-text", p.text));
         rendered = true;
@@ -1227,6 +1238,7 @@ function renderHelp() {
 // ---------- misc ----------
 
 function bindDialogs() {
+  $("toast").addEventListener("click", hideToast);
   document.querySelectorAll("[data-close]").forEach((btn) => {
     btn.addEventListener("click", () => $(btn.dataset.close).close());
   });
@@ -1237,15 +1249,17 @@ function bindDialogs() {
   });
 }
 
-let toastTimer = null;
+/// Errors and diagnostics. They stay until clicked or dismissed with Escape:
+/// the old auto-hide took multi-line messages - a list of refused sessions,
+/// compatibility problems - away after six seconds, before they could be read.
 function toast(msg) {
   const elx = $("toast");
   elx.textContent = msg;
   elx.hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
-    elx.hidden = true;
-  }, 6000);
+}
+
+function hideToast() {
+  $("toast").hidden = true;
 }
 
 function applyTheme(saved) {

@@ -103,7 +103,7 @@ body {
 .inline-label { color: var(--muted); font-size: 12px; }
 .idle-input { width: 110px; }
 
-select, input[type="text"], input[type="search"] {
+select, input[type="text"], input[type="search"], input[type="number"] {
   background: var(--bg);
   color: var(--fg);
   border: 1px solid var(--border);
@@ -111,6 +111,11 @@ select, input[type="text"], input[type="search"] {
   padding: 5px 8px;
   font: inherit;
 }
+/* the threshold value is typed, not stepped: no native spin buttons (they
+   would not follow the theme either) */
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
 select:focus, input:focus { outline: 2px solid var(--accent); outline-offset: 0; }
 
 button {
@@ -370,10 +375,11 @@ code.inline-code {
 .about-list { margin: 0; padding-left: 18px; }
 .about-list li { margin: 3px 0; }
 
-/* Toast */
+/* Toast — a message stays until it is clicked (see toast()) */
 #toast {
   position: fixed; left: 50%; bottom: 34px; transform: translateX(-50%);
   background: var(--fg); color: var(--bg);
   padding: 10px 16px; border-radius: 8px; max-width: 80vw;
   white-space: pre-wrap; box-shadow: var(--shadow); z-index: 99;
+  cursor: pointer;
 }
