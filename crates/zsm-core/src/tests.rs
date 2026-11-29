@@ -386,6 +386,41 @@ fn ghost_cleanup_removes_index_rows_only() {
     assert_eq!(count(&con, "SELECT COUNT(*) FROM tasks"), 3);
 }
 
+/// The index is cleaned last, after the content and the files are gone. A
+/// failure there (here: the file is read-only) must surface as a warning in a
+/// result that still carries the backup location and the integrity verdict -
+/// not as an error that hides all of it.
+#[test]
+#[allow(clippy::permissions_set_readonly_false)] // Windows: clearing the attribute is the point
+fn index_cleanup_failure_is_reported_not_fatal() {
+    let fx = make_fixture();
+    let mut perm = std::fs::metadata(&fx.paths.tasks_db).unwrap().permissions();
+    perm.set_readonly(true);
+    std::fs::set_permissions(&fx.paths.tasks_db, perm).unwrap();
+
+    let result = fx.store.execute_delete(&[ROOT.to_string()]).unwrap();
+    assert!(
+        result.warnings.iter().any(|w| w.starts_with("tasks-index cleanup failed")),
+        "warnings: {:?}",
+        result.warnings
+    );
+    // the content side of the delete happened and is reported
+    assert_eq!(result.deleted.iter().find(|c| c.table == "session").unwrap().rows, 2);
+    assert!(!result.backup_dir.is_empty());
+    assert!(result.integrity.passed);
+    let con = Connection::open(fx.paths.db_path.clone()).unwrap();
+    assert_eq!(count(&con, "SELECT COUNT(*) FROM session"), 1);
+    con.close().unwrap();
+    // and the index still lists them: ghosts the next listing shows
+    let con = Connection::open(fx.paths.tasks_db.clone()).unwrap();
+    assert_eq!(count(&con, "SELECT COUNT(*) FROM tasks"), 4);
+    con.close().unwrap();
+
+    let mut perm = std::fs::metadata(&fx.paths.tasks_db).unwrap().permissions();
+    perm.set_readonly(false);
+    let _ = std::fs::set_permissions(&fx.paths.tasks_db, perm);
+}
+
 #[test]
 fn restore_from_backup_recovers_corrupted_db() {
     let fx = make_fixture();

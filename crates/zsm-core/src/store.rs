@@ -669,11 +669,18 @@ impl Store {
         self.execute_delete_with_policy(roots, RunningPolicy::Refuse)
     }
 
+    /// Deletes never overlap. A second run starting while the first is still
+    /// copying a large database would interleave two backup / delete / verify
+    /// sequences on the same files; a caller that guards against it (the UI's
+    /// busy state) is convenient, this gate is what actually enforces it.
     pub fn execute_delete_with_policy(
         &self,
         roots: &[String],
         policy: RunningPolicy,
     ) -> Result<DeleteResult> {
+        static DELETE_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one_at_a_time = DELETE_GATE.lock().unwrap_or_else(|e| e.into_inner());
+
         let report = compat::check(&self.paths);
         if !report.ok {
             return Err(Error::Compat {
@@ -738,8 +745,20 @@ impl Store {
         let (files, bytes, errors) = disk::remove(&targets);
         let disk_outcome = DiskOutcome { files, bytes, errors };
 
-        // 4. index last: a mid-run failure then leaves harmless orphans only
-        let (index, warnings) = self.delete_index(&plan.all_ids)?;
+        // 4. index last. The content and the files are gone by now, so a
+        //    failure here must not abort the run: what it leaves behind is
+        //    only the "harmless orphans" (index ghosts, cleanable later), the
+        //    result - with the backup location - still has to reach the user,
+        //    and the integrity check below still applies.
+        let (index, warnings) = match self.delete_index(&plan.all_ids) {
+            Ok(done) => done,
+            Err(e) => (
+                Vec::new(),
+                vec![format!(
+                    "tasks-index cleanup failed ({e}); its rows for the deleted sessions remain as index ghosts"
+                )],
+            ),
+        };
 
         // 5. integrity verify + auto-restore on failure
         let mut after = self.integrity_snapshot();
