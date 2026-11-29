@@ -183,6 +183,8 @@ async fn app_state(mgr: State<'_, AppMgr>) -> Result<AppStateOut, ApiError> {
 
 #[tauri::command]
 async fn set_zcode_dir(path: String, mgr: State<'_, AppMgr>) -> Result<AppStateOut, ApiError> {
+    // take what Explorer's "Copy as path" puts on the clipboard (quoted) as is
+    let path = clean_path(&path);
     let dir = std::path::PathBuf::from(&path);
     if !Paths::looks_valid(&dir) {
         return Err(ApiError::simple(
@@ -192,13 +194,45 @@ async fn set_zcode_dir(path: String, mgr: State<'_, AppMgr>) -> Result<AppStateO
     }
     let mgr = mgr.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        mgr.inner.settings.update(|s| {
-            s.zcode_dir = Some(path.clone());
-        });
+        mgr.inner
+            .settings
+            .update(|s| {
+                s.zcode_dir = Some(path.clone());
+            })
+            .map_err(settings_write_error)?;
         Ok(build_state(&mgr))
     })
     .await
     .map_err(|e| ApiError::simple("join", &e.to_string()))?
+}
+
+/// A path as typed or pasted: surrounding whitespace and the quotes Explorer's
+/// "Copy as path" adds are not part of it.
+fn clean_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let trimmed = trimmed.strip_prefix('"').unwrap_or(trimmed);
+    let trimmed = trimmed.strip_suffix('"').unwrap_or(trimmed);
+    trimmed.trim().to_string()
+}
+
+fn settings_write_error(e: std::io::Error) -> ApiError {
+    ApiError::simple("io", &format!("could not save the settings: {e}"))
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::clean_path;
+
+    #[test]
+    fn clean_path_accepts_copied_and_typed_paths() {
+        assert_eq!(clean_path("\"C:\\Users\\me\\.zcode\""), "C:\\Users\\me\\.zcode");
+        assert_eq!(clean_path("  C:\\Users\\me\\.zcode  "), "C:\\Users\\me\\.zcode");
+        assert_eq!(clean_path("C:\\Users\\me\\.zcode"), "C:\\Users\\me\\.zcode");
+        assert_eq!(clean_path(""), "");
+        assert_eq!(clean_path("   "), "");
+        // quotes in the middle are none of our business
+        assert_eq!(clean_path("C:\\a\"b"), "C:\\a\"b");
+    }
 }
 
 #[tauri::command]
@@ -209,7 +243,10 @@ async fn detect_zcode_dir(mgr: State<'_, AppMgr>) -> Result<AppStateOut, ApiErro
         match detected {
             Some(d) if Paths::looks_valid(&d) => {
                 let val = d.to_string_lossy().to_string();
-                mgr.inner.settings.update(|s| s.zcode_dir = Some(val));
+                mgr.inner
+                    .settings
+                    .update(|s| s.zcode_dir = Some(val))
+                    .map_err(settings_write_error)?;
             }
             _ => {
                 return Err(ApiError::simple(
@@ -232,30 +269,53 @@ fn set_prefs(
     poll_seconds: Option<u32>,
     backups_dir: Option<String>,
     mgr: State<AppMgr>,
-) -> Settings {
-    mgr.inner.settings.update(|s| {
-        if let Some(l) = language {
-            s.language = l;
-        }
-        if let Some(t) = theme {
-            s.theme = t;
-        }
-        if let Some(m) = idle_minutes {
-            s.idle_minutes = m.clamp(crate::settings::IDLE_MIN, crate::settings::IDLE_MAX);
-        }
-        if let Some(p) = poll_seconds {
-            s.poll_seconds = p.clamp(crate::settings::POLL_MIN, crate::settings::POLL_MAX);
-        }
-        if let Some(b) = backups_dir {
-            // empty string resets to the default location
-            s.backups_dir = if b.trim().is_empty() { None } else { Some(b) };
-        }
-    });
-    // make sure a custom backup directory actually exists before it is needed
-    if let Some(b) = mgr.settings().backups_dir.clone() {
-        let _ = std::fs::create_dir_all(&b);
+) -> Result<Settings, ApiError> {
+    // A custom backup location has to be usable the moment it is saved. It
+    // used to be stored whatever happened, with `create_dir_all` ignored, so a
+    // typo or an unreachable drive only surfaced at the next deletion. An
+    // empty value resets to the default location.
+    let mut backups_dir_change: Option<Option<String>> = None;
+    if let Some(raw) = backups_dir {
+        let dir = clean_path(&raw);
+        let value = if dir.is_empty() {
+            None
+        } else {
+            // relative to what? the working directory of a GUI process is not
+            // something a user can see or rely on
+            if !std::path::Path::new(&dir).is_absolute() {
+                return Err(ApiError::simple(
+                    "backups_dir",
+                    "the backup location must be an absolute path",
+                ));
+            }
+            std::fs::create_dir_all(&dir).map_err(|e| {
+                ApiError::simple("backups_dir", &format!("could not create {dir}: {e}"))
+            })?;
+            Some(dir)
+        };
+        backups_dir_change = Some(value);
     }
-    mgr.settings()
+    mgr.inner
+        .settings
+        .update(|s| {
+            if let Some(l) = language {
+                s.language = l;
+            }
+            if let Some(t) = theme {
+                s.theme = t;
+            }
+            if let Some(m) = idle_minutes {
+                s.idle_minutes = m.clamp(crate::settings::IDLE_MIN, crate::settings::IDLE_MAX);
+            }
+            if let Some(p) = poll_seconds {
+                s.poll_seconds = p.clamp(crate::settings::POLL_MIN, crate::settings::POLL_MAX);
+            }
+            if let Some(value) = backups_dir_change {
+                s.backups_dir = value;
+            }
+        })
+        .map_err(settings_write_error)?;
+    Ok(mgr.settings())
 }
 
 /// Theme + language for the first paint. `app_state` also runs the

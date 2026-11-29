@@ -73,11 +73,26 @@ impl SettingsStore {
             .unwrap_or_else(std::env::temp_dir)
             .join("zsm");
         let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("settings.json");
-        let settings = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
+        Self::load_from(dir.join("settings.json"))
+    }
+
+    /// Opens the store at `path` (`new()` picks the OS config dir). A file that
+    /// does not parse is moved aside as `<name>.corrupt` instead of being
+    /// silently replaced by the defaults: a custom data or backup directory
+    /// that is lost that way is not something the user would notice.
+    pub fn load_from(path: PathBuf) -> Self {
+        let settings = match std::fs::read_to_string(&path) {
+            Ok(text) => match serde_json::from_str(&text) {
+                Ok(s) => s,
+                Err(_) => {
+                    let mut aside = path.clone().into_os_string();
+                    aside.push(".corrupt");
+                    let _ = std::fs::rename(&path, aside);
+                    Settings::default()
+                }
+            },
+            Err(_) => Settings::default(),
+        };
         Self {
             path,
             lock: Mutex::new(settings),
@@ -88,12 +103,76 @@ impl SettingsStore {
         self.lock.lock().unwrap().clone()
     }
 
-    pub fn update(&self, f: impl FnOnce(&mut Settings)) {
+    /// Applies `f` and persists the result. The file is written to a
+    /// temporary name and renamed over the old one, so a crash or a full disk
+    /// never leaves a truncated settings file; a failed write is reported
+    /// instead of leaving the UI saying "Saved" over a change that is gone.
+    pub fn update(&self, f: impl FnOnce(&mut Settings)) -> std::io::Result<()> {
         let mut guard = self.lock.lock().unwrap();
         f(&mut guard);
-        let _ = std::fs::write(
-            &self.path,
-            serde_json::to_string_pretty(&*guard).unwrap_or_else(|_| "{}".into()),
-        );
+        let text = serde_json::to_string_pretty(&*guard).unwrap_or_else(|_| "{}".into());
+        let tmp = self.path.with_extension("json.tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, &self.path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_store(tag: &str) -> (PathBuf, SettingsStore) {
+        let dir = std::env::temp_dir().join(format!(
+            "zsm-settings-test-{}-{}",
+            std::process::id(),
+            tag
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let store = SettingsStore::load_from(path.clone());
+        (path, store)
+    }
+
+    #[test]
+    fn update_is_written_atomically_and_survives_a_reload() {
+        let (path, store) = temp_store("atomic");
+        store
+            .update(|s| {
+                s.theme = "dark".into();
+                s.backups_dir = Some("D:\\backups".into());
+            })
+            .unwrap();
+        assert!(path.is_file());
+        assert!(!path.with_extension("json.tmp").exists(), "temporary file left behind");
+        let reopened = SettingsStore::load_from(path.clone());
+        assert_eq!(reopened.load().theme, "dark");
+        assert_eq!(reopened.load().backups_dir.as_deref(), Some("D:\\backups"));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn an_unreadable_file_is_kept_aside_not_overwritten() {
+        let (path, _) = temp_store("corrupt");
+        std::fs::write(&path, "{ not json").unwrap();
+        let store = SettingsStore::load_from(path.clone());
+        assert_eq!(store.load().theme, "", "defaults are used");
+        let mut aside = path.clone().into_os_string();
+        aside.push(".corrupt");
+        let aside = PathBuf::from(aside);
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), "{ not json");
+        store.update(|s| s.theme = "dark".into()).unwrap();
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), "{ not json", "the kept copy is not touched by later saves");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_failed_write_is_reported() {
+        // the directory was never created, so the file cannot be written
+        let path = std::env::temp_dir()
+            .join(format!("zsm-settings-test-{}-missing", std::process::id()))
+            .join("settings.json");
+        let store = SettingsStore::load_from(path);
+        assert!(store.update(|s| s.theme = "dark".into()).is_err());
     }
 }

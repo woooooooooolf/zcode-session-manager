@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/); tags are
 - 启动时不再闪一下浅色主题和英文界面：主题与语言现在来自一次轻量的设置读取，先于耗时的状态加载（其中包含对两个数据库的完整性检查，实测约 0.7 秒）应用。启动流程原先还会把状态请求发两次，现在只发一次。
 - 兼容性检查补齐索引库一侧：索引清理会触碰的每张表（存在时）都必须带有对应的会话 / 任务 ID 列，结构漂移时在开头就拒绝并指明是哪张表，而不是删到一半才报错。受限模式的自动化引用检查改为出错即拒绝：原先任何读取错误都被吞掉、等同于“没有自动化”。
 - 级联删除补齐两处引用：任务分组视图的排序记录（索引库 `task_group_view_node_orders`，任务节点以“[工作区, 任务 ID]”的 JSON 复合键存放），以及工作流活动里指向派生子会话的 `child_session_id`（与 `dwf_actor` 同样的并集处理）。兼容性检查同步校验前者的两列。只读核验：新谓词在真实索引库上对 102 个任务的命中数与实际存在的排序行逐一吻合。
+- 设置更可靠：保存备份目录时当场校验——相对路径被拒绝，目录创建失败会直接报错，不再先显示“已保存”、等到下次删除才失败；从资源管理器“复制为路径”得到的带引号路径可以直接粘贴；设置文件改为原子写入，写入失败会提示，无法解析的旧文件保留为 `settings.json.corrupt`，而不是被默认值悄悄覆盖。保存备份目录也不再清空数据目录与阈值输入框里尚未保存的内容。
 <!-- en -->
 ### Changed
 - README (zh/en) repositioned: ZCode now ships native deletion on the "Archived sessions"
@@ -43,6 +44,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/); tags are
 - No more flash of the light theme and English chrome at launch: the theme and language now come from a cheap settings read that is applied before the slow state load (which includes the integrity check of both databases, ~0.7 s measured). The boot sequence also used to request the state twice; it now does once.
 - The compatibility check now covers the tasks-index side too: every table the index cleanup binds an id to must carry that column (when the table is present), so schema drift is refused up front with the table named instead of failing halfway through a delete. Limited mode's automation-reference check fails closed: every read error used to be swallowed and meant "no automations".
 - The cascade now reaches two more references: the task-group view's sort hints (index `task_group_view_node_orders`, where a task node is keyed by the JSON pair [workspace, task_id]) and workflow activities naming the spawned child session via `child_session_id` (the same union dwf_actor already gets). The compatibility check validates the former's two columns. Verified read-only on the live index: for all 102 tasks the new predicate matches exactly the hint rows that exist.
+- Settings are more reliable. The backup location is validated when it is saved: a relative path is refused and a directory that cannot be created is an error on the spot, instead of "Saved" followed by a failure at the next deletion. A path pasted from Explorer's "Copy as path" (quotes included) now works as is. The settings file is written atomically, a failed write is reported, and an unreadable one is kept as `settings.json.corrupt` rather than silently replaced by the defaults. Saving the backup location no longer discards what was typed into the data-directory and threshold fields.
 
 ## [1.6.1] - 2026-11-13
 <!-- zh -->

@@ -44,7 +44,7 @@ function errText(e) {
   const code = typeof e === "object" && e && e.code ? e.code : "other";
   const known = [
     "zcode_running", "limited_mode", "compat", "corruption", "invalid_dir", "db_not_found",
-    "detect_failed", "io", "sqlite", "json", "other", "no_dir", "no_backend",
+    "detect_failed", "io", "sqlite", "json", "other", "no_dir", "no_backend", "backups_dir",
   ];
   const key = known.includes(code) ? `err.${code}` : "err.other";
   const detail = typeof e === "object" && e && e.message ? e.message : String(e);
@@ -969,8 +969,17 @@ function bindSettings() {
       const settings = await invoke("set_prefs", { language: null, theme: null, idleMinutes: null, pollSeconds: null, backupsDir: value });
       STATE = await invoke("app_state");
       STATE.settings = settings;
-      renderSettings();
+      // only this panel is refreshed: renderSettings() used to rewrite every
+      // field, throwing away what had been typed into the data directory and
+      // the threshold
+      $("backupsInput").value = settings.backupsDir || "";
+      $("backupsInput").placeholder = STATE.backupsDir || "";
+      $("backupsPath").textContent = STATE.backupsDir || "-";
       $("backupsMsg").textContent = t("set.backupsSaved");
+      // the state is newer than the last poll tick: limited mode may have changed
+      renderBanners();
+      renderTable();
+      renderFooter();
     } catch (e) {
       $("backupsMsg").textContent = errText(e);
     }
