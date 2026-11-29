@@ -640,3 +640,23 @@ fn compat_flags_session_task_link_shape() {
     );
 }
 
+#[test]
+fn process_probe_agrees_with_a_full_process_scan() {
+    // the override is process-global and every fixture holds TEST_LOCK for
+    // its lifetime, so this must own the lock while it clears the override
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    crate::set_zcode_running_override(None);
+    let probe = crate::zcode_running();
+    // reference: the full scan the probe replaced
+    let reference = sysinfo::System::new_all()
+        .map(|sys| {
+            sys.processes().iter().any(|(pid, p)| {
+                pid.as_u32() != std::process::id()
+                    && p.name().to_string_lossy().to_lowercase().contains("zcode")
+            })
+        })
+        .unwrap_or(true);
+    crate::set_zcode_running_override(Some(false));
+    assert_eq!(probe, reference);
+}
+

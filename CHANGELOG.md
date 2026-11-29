@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/); tags are
 - README（中/英）重新定位：ZCode 已在「已归档的会话」页内置删除乃至全部永久删除，旧的"官方只有归档"表述不再属实。新介绍如实说明官方能力，并阐述本工具的独立价值——独立解耦（不依赖运行中的 ZCode）、子会话树与状态细节（官方列表只显示根会话）、删除计划预览、备份/校验/自动恢复、残影条目清理。
 ### 修复
 - 设置页「删除安全阈值」的单位选不了：下拉框的切换事件误接在"按已保存值重绘表单"的函数上，一选就被弹回原单位；且数值按切换前的单位保存——选「天」填 7，存下的是 7 小时。现改为切换时保持时长不变并换算数值（1 小时 → 0.04166667 天，7 天 = 10080 分钟）；1 分钟 ~ 365 天全范围内任意切换后保存，结果与切换前完全一致。
+- ZCode 进程探测改在后台线程执行，并且只读取进程名与 PID：原先每次轮询都在界面线程上收集所有进程的详细信息，实测每次约 64 ms 的卡顿，现在约 8 ms。
 <!-- en -->
 ### Changed
 - README (zh/en) repositioned: ZCode now ships native deletion on the "Archived sessions"
@@ -19,6 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/); tags are
   backup/verify/auto-restore, and ghost-entry cleanup.
 ### Fixed
 - Settings → "Delete safety threshold": the unit dropdown could not be changed. Its `change` event was wired to the function that redraws the form from the SAVED minutes, so every pick snapped straight back — and the number was then saved in the previous unit: picking "days" and typing 7 stored 7 hours. Switching the unit now keeps the duration and re-expresses the value (1 h → 0.04166667 d, 7 days = 10080 minutes); across the whole 1 minute – 365 day range, switching units and saving always stores the same duration as before the switch.
+- The ZCode process probe runs on a background thread and only reads process names and pids. It used to collect every process detail on the UI thread at each poll — measured ~64 ms stall per poll, now ~8 ms.
 
 ## [1.6.1] - 2026-11-13
 <!-- zh -->

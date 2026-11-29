@@ -40,11 +40,15 @@ pub fn zcode_running() -> bool {
         1 => return true,
         _ => {}
     }
-    use sysinfo::System;
+    use sysinfo::{ProcessRefreshKind, RefreshKind, System};
     let self_pid = std::process::id();
-    // sysinfo 0.40: new_all() returns Result. Fail safe — if we cannot list
-    // processes, assume ZCode is running so destructive operations stay blocked.
-    System::new_all()
+    // Process names and pids are all this needs. `System::new_all()` also
+    // reads cmdline / environ / cwd / disk usage of every process for the
+    // same answer (measured 64 ms vs 8 ms on a 273-process machine).
+    // sysinfo 0.40: new_with_specifics() returns Result. Fail safe — if we
+    // cannot list processes, assume ZCode is running so destructive
+    // operations stay blocked.
+    System::new_with_specifics(RefreshKind::nothing().with_processes(ProcessRefreshKind::nothing()))
         .map(|sys| {
             sys.processes().iter().any(|(pid, p)| {
                 pid.as_u32() != self_pid

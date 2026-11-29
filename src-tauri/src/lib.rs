@@ -389,10 +389,13 @@ fn open_external(url: String) -> Result<(), String> {
 }
 
 /// Lightweight ZCode process probe for UI polling (the authoritative check
-/// still happens inside delete_execute).
+/// still happens inside delete_execute). Async on purpose: the UI polls
+/// this every few seconds and a sync command would run it on the UI thread.
 #[tauri::command]
-fn is_zcode_running() -> bool {
-    zsm_core::zcode_running()
+async fn is_zcode_running() -> Result<bool, ApiError> {
+    tauri::async_runtime::spawn_blocking(zsm_core::zcode_running)
+        .await
+        .map_err(|e| ApiError::simple("join", &e.to_string()))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
