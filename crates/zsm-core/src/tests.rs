@@ -1094,6 +1094,50 @@ fn compat_flags_session_task_link_shape() {
     );
 }
 
+/// The automation-reference check is a safety rule of limited mode: when it
+/// cannot run, the answer must be "no", not "no automations".
+#[test]
+fn automation_reference_check_fails_closed() {
+    let fx = make_fixture();
+    crate::set_zcode_running_override(Some(true));
+    // an enabled automation points at ROOT ...
+    let con = Connection::open(fx.paths.tasks_db.clone()).unwrap();
+    con.execute(
+        "INSERT INTO automations (automation_id, target_task_id) VALUES ('a1', ?1)",
+        [ROOT],
+    )
+    .unwrap();
+    // ... but the column the check reads has drifted
+    con.execute_batch("ALTER TABLE automations RENAME COLUMN target_task_id TO task;")
+        .unwrap();
+    con.close().unwrap();
+
+    // the compatibility check blocks up front and names the table
+    let report = compat::check(&fx.paths);
+    assert!(!report.ok);
+    assert!(
+        report
+            .problems
+            .iter()
+            .any(|p| p.contains("automations") && p.contains("target_task_id")),
+        "{:?}",
+        report.problems
+    );
+    // and the check itself reports an error rather than "nothing referenced"
+    assert!(crate::store::automation_refs(&fx.paths).is_err());
+
+    // either way nothing is deleted (ROOT is archived and idle, so only these
+    // two gates stand between it and a delete while ZCode runs)
+    let err = fx
+        .store
+        .execute_delete_with_policy(&[ROOT.to_string()], RunningPolicy::Limited { idle_minutes: 60 })
+        .unwrap_err();
+    assert!(matches!(err, crate::Error::Compat { .. }), "{err:?}");
+    let con = Connection::open(fx.paths.db_path.clone()).unwrap();
+    assert_eq!(count(&con, "SELECT COUNT(*) FROM session"), 3);
+    con.close().unwrap();
+}
+
 #[test]
 fn process_probe_agrees_with_a_full_process_scan() {
     // the override is process-global and every fixture holds TEST_LOCK for

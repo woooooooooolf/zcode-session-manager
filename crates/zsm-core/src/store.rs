@@ -144,6 +144,37 @@ pub struct Store {
     pub backups_dir: Option<String>,
 }
 
+/// Task ids that automations in the tasks index point at (only the enabled
+/// ones where the layout knows `enabled`). No `automations` table simply means
+/// there are none. Anything else that goes wrong is an error, so limited mode
+/// refuses the deletion instead of letting a referenced session through - the
+/// check used to swallow every failure, i.e. it failed open.
+pub(crate) fn automation_refs(paths: &Paths) -> Result<HashSet<String>> {
+    let mut refs = HashSet::new();
+    if !paths.tasks_db.is_file() {
+        return Ok(refs);
+    }
+    let con = open_ro(&paths.tasks_db)?;
+    if !existing_tables(&con).contains("automations") {
+        return Ok(refs);
+    }
+    let sql = if crate::util::columns(&con, "automations").contains("enabled") {
+        "SELECT target_task_id FROM automations WHERE enabled = 1"
+    } else {
+        "SELECT target_task_id FROM automations"
+    };
+    let mut stmt = con.prepare(sql)?;
+    let rows = stmt.query_map([], |r| r.get::<_, Option<String>>(0))?;
+    for id in rows {
+        if let Some(id) = id? {
+            if !id.is_empty() {
+                refs.insert(id);
+            }
+        }
+    }
+    Ok(refs)
+}
+
 /// One DELETE step of the content-db cascade, built in safe child-first
 /// order. Shared by plan counting and actual deletion so the two can never
 /// drift apart (the 3.16.2 `task_group_admissions` gap came from maintaining
@@ -841,26 +872,7 @@ impl Store {
 
         let idx = self.index_flags();
 
-        let mut auto_refs: HashSet<String> = HashSet::new();
-        if self.paths.tasks_db.is_file() {
-            if let Ok(tcon) = open_ro(&self.paths.tasks_db) {
-                if crate::util::has_table(&tcon, "automations") {
-                    let cols = crate::util::columns(&tcon, "automations");
-                    let sql = if cols.contains("enabled") {
-                        "SELECT target_task_id FROM automations WHERE enabled = 1"
-                    } else {
-                        "SELECT target_task_id FROM automations"
-                    };
-                    if let Ok(mut stmt) = tcon.prepare(sql) {
-                        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, Option<String>>(0)) {
-                            for id in rows.flatten().flatten() {
-                                auto_refs.insert(id);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        let auto_refs = automation_refs(&self.paths)?;
 
         let cutoff = chrono::Utc::now().timestamp_millis() - idle_minutes.saturating_mul(60_000);
         let roots_set: HashSet<&String> = roots.iter().collect();
@@ -951,18 +963,10 @@ impl Store {
         let tx = con.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut out = Vec::new();
 
-        for (t, col) in [
-            ("task_group_members", "task_id"),
-            ("task_group_admissions", "task_id"),
-            ("automation_runs", "session_id"),
-            ("off_peak_tasks", "session_id"),
-            // ZCode 3.17.2: per-session creation-command log in the index
-            ("session_creation_commands", "session_id"),
-            // ZCode 3.18.2: index-side permanent-deletion queue (companion of
-            // db.sqlite's session_purge) — job rows go with the task row
-            ("task_purge", "task_id"),
-        ] {
-            if tables.contains(t) {
+        // the same list the compatibility check validates, so the two cannot
+        // drift apart (automations are only warned about, see below)
+        for (t, col) in compat::INDEX_TABLES.iter().filter(|(t, _)| *t != "automations") {
+            if tables.contains(*t) {
                 let sql = format!("DELETE FROM {t} WHERE {col} IN ({})", qm(ids.len()));
                 let n = tx.execute(&sql, params_from_iter(ids.iter()))?;
                 out.push(RowCount {

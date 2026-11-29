@@ -31,6 +31,27 @@ pub const CHILD_TABLES: &[&str] = &[
     "session_runtime_presence",
 ];
 
+/// Tables of the tasks index that zsm binds a session / task id to, with the
+/// column it binds. Optional at runtime - a missing table is skipped - but a
+/// *present* table must carry its column: the index cleanup would fail
+/// halfway through, and limited mode would stop seeing the sessions that
+/// enabled automations point at. One list for the compat check and the
+/// delete, so the two cannot drift.
+pub const INDEX_TABLES: &[(&str, &str)] = &[
+    ("task_group_members", "task_id"),
+    ("task_group_admissions", "task_id"),
+    ("automation_runs", "session_id"),
+    ("off_peak_tasks", "session_id"),
+    // ZCode 3.17.2: per-session creation-command log in the index
+    ("session_creation_commands", "session_id"),
+    // ZCode 3.18.2: index-side permanent-deletion queue (companion of
+    // db.sqlite's session_purge) - job rows go with the task row
+    ("task_purge", "task_id"),
+    // automations are warned about, never deleted; limited mode reads
+    // target_task_id to protect the sessions they point at
+    ("automations", "target_task_id"),
+];
+
 const SESSION_REQUIRED_COLS: &[&str] = &[
     "id",
     "parent_id",
@@ -150,6 +171,11 @@ fn check_index_db(con: &Connection, problems: &mut Vec<String>) {
     for req in ["task_id", "archived"] {
         if !cols.contains(req) {
             problems.push(format!("tasks-index: `tasks` is missing column `{req}`"));
+        }
+    }
+    for (t, col) in INDEX_TABLES {
+        if tables.contains(*t) && !columns(con, t).contains(*col) {
+            problems.push(format!("tasks-index: `{t}` is missing column `{col}`"));
         }
     }
 }
