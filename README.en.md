@@ -58,7 +58,7 @@ if SmartScreen warns on first launch, choose "Run anyway".
 
 Deletion is serious. Four safeguards keep it **controlled and reversible**:
 
-1. **Backup first** — affected databases and session files are simple-copied to the backup
+1. **Backup first** — affected databases (as consistent snapshots) and session files are copied to the backup
    directory (default `zsm-backups\<timestamp>\`, configurable in Settings) before anything is touched
 2. **Verify after** — both databases get an automatic integrity check; on failure everything is
    **restored from that backup** and clearly reported

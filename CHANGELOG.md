@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/); tags are
 ### 修复
 - 设置页「删除安全阈值」的单位选不了：下拉框的切换事件误接在"按已保存值重绘表单"的函数上，一选就被弹回原单位；且数值按切换前的单位保存——选「天」填 7，存下的是 7 小时。现改为切换时保持时长不变并换算数值（1 小时 → 0.04166667 天，7 天 = 10080 分钟）；1 分钟 ~ 365 天全范围内任意切换后保存，结果与切换前完全一致。
 - ZCode 进程探测改在后台线程执行，并且只读取进程名与 PID：原先每次轮询都在界面线程上收集所有进程的详细信息，实测每次约 64 ms 的卡顿，现在约 8 ms。
+- ZCode 运行期间的数据库备份改为 SQLite 一致性快照（备份 API）。原先分别拷贝主文件与 -wal：若两次读取之间 ZCode 恰好完成 checkpoint 并重置 WAL，备份会撕裂或静默缺少已提交的行，而完整性检查仍然显示正常。快照按构造只对应一个已提交的状态，备份过程也不再对实时库做 checkpoint。代价是 231 MB 的库每次备份约 0.9 s（整文件拷贝约 0.1 s）。
 <!-- en -->
 ### Changed
 - README (zh/en) repositioned: ZCode now ships native deletion on the "Archived sessions"
@@ -21,6 +22,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/); tags are
 ### Fixed
 - Settings → "Delete safety threshold": the unit dropdown could not be changed. Its `change` event was wired to the function that redraws the form from the SAVED minutes, so every pick snapped straight back — and the number was then saved in the previous unit: picking "days" and typing 7 stored 7 hours. Switching the unit now keeps the duration and re-expresses the value (1 h → 0.04166667 d, 7 days = 10080 minutes); across the whole 1 minute – 365 day range, switching units and saving always stores the same duration as before the switch.
 - The ZCode process probe runs on a background thread and only reads process names and pids. It used to collect every process detail on the UI thread at each poll — measured ~64 ms stall per poll, now ~8 ms.
+- Database backups taken while ZCode runs are now consistent SQLite snapshots (online backup API). The main file and the -wal sidecar used to be read separately: when ZCode completed a checkpoint and reset the WAL between the two reads, the backup was torn or silently short of committed rows while `integrity_check` still said ok. A snapshot is one committed state by construction, and backing up no longer checkpoints the live database. It costs ~0.9 s per backup of a 231 MB database (a file copy took ~0.1 s).
 
 ## [1.6.1] - 2026-11-13
 <!-- zh -->

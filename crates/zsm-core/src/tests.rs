@@ -7,7 +7,7 @@ use crate::paths::Paths;
 use crate::store::{RunningPolicy, Store};
 use rusqlite::Connection;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -405,6 +405,277 @@ fn restore_from_backup_recovers_corrupted_db() {
     assert!(integrity::check_db(&fx.paths.db_path).is_ok());
     let con = Connection::open(fx.paths.db_path.clone()).unwrap();
     assert_eq!(count(&con, "SELECT COUNT(*) FROM session"), 3);
+}
+
+/// A snapshot must contain what is still only in the WAL, be usable as a
+/// drop-in replacement (same journal mode and file settings, no sidecar
+/// needed), and never write to the live database.
+#[test]
+fn backup_snapshot_includes_wal_content_and_keeps_file_settings() {
+    let fx = make_fixture();
+    let con = Connection::open(fx.paths.db_path.clone()).unwrap();
+    con.execute_batch("PRAGMA user_version = 42;").unwrap();
+    // a row that lives only in the WAL: auto-checkpoint needs 1000 pages
+    con.execute("INSERT INTO todo VALUES (?1, 'only-in-wal')", [ROOT]).unwrap();
+    let live_before = std::fs::read(&fx.paths.db_path).unwrap();
+
+    let dest = temp_dir();
+    backup::copy_database(&fx.paths.db_path, &dest).unwrap();
+    // read before any connection closes: closing the last connection to a WAL
+    // database checkpoints it, which is SQLite's doing, not the backup's
+    let live_after = std::fs::read(&fx.paths.db_path).unwrap();
+
+    let copy = dest.join("db.sqlite");
+    assert!(copy.is_file());
+    assert!(!dest.join("db.sqlite-wal").exists(), "snapshot must not need a sidecar");
+    assert!(!dest.join("db.sqlite-shm").exists(), "snapshot must not leave a wal index behind");
+    assert!(integrity::check_db(&copy).is_ok());
+    let c = Connection::open(&copy).unwrap();
+    assert_eq!(count(&c, "SELECT COUNT(*) FROM todo WHERE content = 'only-in-wal'"), 1);
+    assert_eq!(count(&c, "PRAGMA user_version"), 42);
+    let mode: String = c.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+    assert_eq!(mode.to_lowercase(), "wal", "a WAL source must stay WAL after a restore");
+    c.close().unwrap();
+    con.close().unwrap();
+    // taking a backup must leave the live database alone (it used to checkpoint it)
+    assert_eq!(live_before, live_after, "copy_database wrote to the live database");
+}
+
+// ---------------- backup vs. a concurrent writer (limited mode) ----------------
+
+const ROWS_PER_BATCH: i64 = 50; // 50 rows x 8 KB = 0.4 MB per committed batch
+const LIVE_BATCHES: i64 = 160; // the writer keeps this many batches (~64 MB)
+
+/// Removes a throwaway directory when the test ends, however it ends.
+struct Cleanup(PathBuf);
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn blob() -> Vec<u8> {
+    vec![0x5au8; 8192]
+}
+
+fn insert_batch(tx: &rusqlite::Transaction<'_>, batch: i64) {
+    let blob = blob();
+    for n in 0..ROWS_PER_BATCH {
+        tx.execute(
+            "INSERT INTO b VALUES (?1, ?2, ?3)",
+            rusqlite::params![batch, n, &blob],
+        )
+        .unwrap();
+    }
+}
+
+/// WAL database holding batches 0..LIVE_BATCHES, fully checkpointed.
+fn build_wal_db(path: &PathBuf) {
+    let mut con = Connection::open(path).unwrap();
+    con.execute_batch(
+        "PRAGMA journal_mode=WAL; CREATE TABLE b (batch INTEGER, n INTEGER, blob BLOB);",
+    )
+    .unwrap();
+    for batch in 0..LIVE_BATCHES {
+        let tx = con.transaction().unwrap();
+        insert_batch(&tx, batch);
+        tx.commit().unwrap();
+    }
+    con.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
+    con.close().unwrap();
+}
+
+/// Pseudo-random sequence shared by the writer and the check below, so the
+/// check can replay which batch each iteration replaced.
+fn next_rng(state: &mut u64) -> u64 {
+    *state = state
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    *state
+}
+
+fn victim_index(state: &mut u64, live: usize) -> usize {
+    ((next_rng(state) >> 33) as usize) % live
+}
+
+fn initial_live() -> Vec<i64> {
+    (0..LIVE_BATCHES).collect()
+}
+
+/// What a busy ZCode does all the time. Every iteration commits one new batch
+/// and drops a pseudo-random live one - pages are touched all over the file,
+/// not in one sweep. No explicit checkpoint: with `wal_autocheckpoint = 8`
+/// the writer's own commits keep moving frames into the main file and
+/// resetting the WAL, so both files change under a copy in flight.
+fn start_writer(
+    path: PathBuf,
+    iterations: std::sync::Arc<std::sync::atomic::AtomicI64>,
+) -> (std::sync::Arc<AtomicBool>, std::thread::JoinHandle<()>) {
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let stop_in_thread = stop.clone();
+    let handle = std::thread::spawn(move || {
+        let mut con = Connection::open(&path).unwrap();
+        con.busy_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        con.execute_batch("PRAGMA wal_autocheckpoint = 8;").unwrap();
+        let mut rng: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut live = initial_live();
+        let mut next = LIVE_BATCHES;
+        while !stop_in_thread.load(Ordering::SeqCst) {
+            let victim = live[victim_index(&mut rng, live.len())];
+            let tx = con.transaction().unwrap();
+            tx.execute("DELETE FROM b WHERE batch = ?1", [victim]).unwrap();
+            insert_batch(&tx, next);
+            tx.commit().unwrap();
+            live.retain(|b| *b != victim);
+            live.push(next);
+            iterations.store(next - LIVE_BATCHES + 1, Ordering::SeqCst);
+            next += 1;
+        }
+    });
+    (stop, handle)
+}
+
+/// The traffic above has one invariant: at any committed moment the database
+/// holds exactly the batches that survived the first `m + 1` iterations, for
+/// whatever m has committed so far. So a snapshot is consistent if and only
+/// if its set of batches equals that live set for some m. A copy that mixed
+/// two moments of the file matches none of them (a removed batch next to the
+/// one that replaced it, a hole, a partly written batch) and would silently
+/// lose rows while still passing `integrity_check`.
+fn snapshot_problem(path: &PathBuf, iterations_now: i64, committed_before_start: i64) -> Result<(), String> {
+    let status = integrity::check_db(path);
+    if !status.is_ok() {
+        return Err(format!("integrity check: {}", status.detail));
+    }
+    let con = Connection::open(path).unwrap();
+    let mut stmt = con
+        .prepare("SELECT batch, COUNT(*) FROM b GROUP BY batch ORDER BY batch")
+        .unwrap();
+    let present: Vec<(i64, i64)> = stmt
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+        .unwrap()
+        .filter_map(|r| r.ok())
+        .collect();
+    let torn: Vec<String> = present
+        .iter()
+        .filter(|(_, c)| *c != ROWS_PER_BATCH)
+        .map(|(b, c)| format!("batch {b} holds {c}/{ROWS_PER_BATCH} rows"))
+        .collect();
+    if !torn.is_empty() {
+        return Err(format!("torn: {}", torn.join(", ")));
+    }
+    let present: std::collections::HashSet<i64> = present.iter().map(|(b, _)| *b).collect();
+    if present.len() != LIVE_BATCHES as usize {
+        return Err(format!(
+            "holds {} batches; every committed state of this traffic holds exactly {LIVE_BATCHES}",
+            present.len()
+        ));
+    }
+    // replay the writer one iteration at a time and look for the state we hold
+    let mut rng: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut live: Vec<i64> = initial_live();
+    let mut matched = None;
+    for m in 0..iterations_now {
+        if live.iter().all(|b| present.contains(b)) {
+            matched = Some(m);
+            break;
+        }
+        let victim = live[victim_index(&mut rng, live.len())];
+        live.retain(|b| *b != victim);
+        live.push(LIVE_BATCHES + m);
+    }
+    match matched {
+        Some(m) if m >= committed_before_start => Ok(()),
+        Some(m) => Err(format!(
+            "stale: it is the state after iteration {m}, but {committed_before_start} iterations had committed before the backup started"
+        )),
+        None => Err(format!(
+            "matches no committed state (checked {iterations_now} states)"
+        )),
+    }
+}
+
+#[test]
+fn backup_snapshot_stays_consistent_under_a_concurrent_writer() {
+    let root = temp_dir();
+    let _cleanup = Cleanup(root.clone());
+    let src = root.join("race.sqlite");
+    build_wal_db(&src);
+    let iterations = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
+    let (stop, writer) = start_writer(src.clone(), iterations.clone());
+    let mut failures = Vec::new();
+    let runs = 8;
+    for i in 0..runs {
+        let dest = root.join(format!("copy{i}"));
+        std::fs::create_dir_all(&dest).unwrap();
+        let committed_before_start = iterations.load(Ordering::SeqCst);
+        backup::copy_database(&src, &dest).unwrap();
+        // any state from here on is fine; an older one is a stale backup
+        let seen_after = iterations.load(Ordering::SeqCst) + 64;
+        if let Err(e) = snapshot_problem(&dest.join("race.sqlite"), seen_after, committed_before_start) {
+            failures.push(format!("  copy {i}: {e}"));
+        }
+    }
+    stop.store(true, Ordering::SeqCst);
+    writer.join().unwrap();
+    assert!(
+        failures.is_empty(),
+        "{}/{} backups are not a consistent snapshot:\n{}",
+        failures.len(),
+        runs,
+        failures.join("\n")
+    );
+}
+
+/// Sanity check for the oracle used above: a copy made the old way (read the
+/// main file, then the -wal) while the writer runs in between must be flagged.
+#[test]
+fn snapshot_check_detects_a_deliberately_torn_copy() {
+    use std::io::{Read, Write};
+    let root = temp_dir();
+    let _cleanup = Cleanup(root.clone());
+    let src = root.join("race.sqlite");
+    build_wal_db(&src);
+    let iterations = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
+    let (stop, writer) = start_writer(src.clone(), iterations.clone());
+    std::thread::sleep(std::time::Duration::from_millis(300));
+
+    // the old copy_database, by hand: best-effort checkpoint, read the main
+    // file in two halves, copy the -wal that exists at the end
+    let con = Connection::open(&src).unwrap();
+    let _ = con.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    drop(con);
+    let dest = root.join("torn");
+    std::fs::create_dir_all(&dest).unwrap();
+    let mut live = std::fs::File::open(&src).unwrap();
+    let size = live.metadata().unwrap().len();
+    let mut first = vec![0u8; (size / 2) as usize];
+    live.read_exact(&mut first).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    let mut rest = Vec::new();
+    live.read_to_end(&mut rest).unwrap();
+    drop(live);
+    let out = dest.join("race.sqlite");
+    let mut f = std::fs::File::create(&out).unwrap();
+    f.write_all(&first).unwrap();
+    f.write_all(&rest).unwrap();
+    drop(f);
+    let wal = crate::backup::sidecar(&src, "-wal");
+    if wal.is_file() {
+        std::fs::copy(&wal, crate::backup::sidecar(&out, "-wal")).unwrap();
+    }
+
+    stop.store(true, Ordering::SeqCst);
+    writer.join().unwrap();
+    let verdict = snapshot_problem(&out, iterations.load(Ordering::SeqCst) + 1, 0);
+    let integrity = integrity::check_db(&out);
+    assert!(
+        verdict.is_err(),
+        "the oracle accepted a copy torn by hand (integrity_check says: {})",
+        integrity.detail
+    );
 }
 
 #[test]

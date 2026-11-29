@@ -1,17 +1,25 @@
-//! Simple-copy backups with timestamped directory names.
+//! Backups with timestamped directory names.
 //! Everything needed to undo a deletion lives in one backup dir:
 //!   <zcode>/zsm-backups/<timestamp>/
-//!     db.sqlite / tasks-index.sqlite (+ -wal if it existed)
-//!     disk/<path relative to cli dir>       per-session disk artifacts
+//!     db.sqlite / tasks-index.sqlite       consistent snapshots of the two databases
+//!     disk/<path relative to cli dir>       per-session disk artifacts (plain copies)
 //!     manifest.json                          what was backed up and where it came from
+//! Backups made by earlier versions carry a `-wal` sidecar next to a
+//! database copy; `restore_from_backup` still puts those back.
 
 use crate::disk;
 use crate::paths::Paths;
+use crate::util::open_ro;
+use rusqlite::backup::{Backup, StepResult};
 use rusqlite::Connection;
 use serde::Serialize;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// How long the snapshot keeps retrying when the source cannot be read-locked.
+const SNAPSHOT_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Effective backup base: the user-configured directory, or the default
 /// `<zcode>/zsm-backups` when unset.
@@ -44,21 +52,66 @@ pub fn sidecar(p: &Path, suffix: &str) -> PathBuf {
     p.with_file_name(format!("{name}{suffix}"))
 }
 
-/// Copy a sqlite database (best-effort WAL checkpoint first) plus its -wal sidecar.
+/// Copy a sqlite database into `dest_dir` as a consistent snapshot.
+///
+/// Uses SQLite's online backup API rather than copying the file. The main
+/// file and the `-wal` sidecar are two separate reads: a commit, a checkpoint
+/// and a WAL reset by a running ZCode in between leaves a backup that is torn
+/// or silently missing rows while still passing `integrity_check`. The backup
+/// API reads every page from one read snapshot, so the copy is exactly one
+/// committed state however busy the source is, and it never writes to the
+/// live database (the source is opened read-only; the old code checkpointed
+/// it). No sidecar is needed.
 pub fn copy_database(src: &Path, dest_dir: &Path) -> io::Result<()> {
     if !src.is_file() {
         return Ok(());
     }
-    if let Ok(con) = Connection::open(src) {
-        let _ = con.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
-    }
     let name = src.file_name().expect("db file has a name").to_owned();
-    fs::copy(src, dest_dir.join(&name))?;
-    let wal = sidecar(src, "-wal");
-    if wal.is_file() {
-        fs::copy(&wal, dest_dir.join(sidecar(&PathBuf::from(&name), "-wal").file_name().unwrap()))?;
+    let source = open_ro(src).map_err(sql_to_io)?;
+    let mut target = Connection::open(dest_dir.join(&name)).map_err(sql_to_io)?;
+    {
+        let snapshot = Backup::new(&source, &mut target).map_err(sql_to_io)?;
+        // All pages in ONE step: the read snapshot is taken once and cannot be
+        // restarted by a concurrent commit (the page-by-page form restarts
+        // from zero whenever the source changes and may never finish under a
+        // busy writer). A WAL reader does not block ZCode while it runs.
+        let give_up = Instant::now() + SNAPSHOT_LOCK_TIMEOUT;
+        loop {
+            match snapshot.step(-1).map_err(sql_to_io)? {
+                StepResult::Done => break,
+                // StepResult is #[non_exhaustive]: anything that is not Done
+                // keeps looping, the deadline above bounds the wait
+                _ if Instant::now() < give_up => {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        format!(
+                            "{} stayed locked for {}s",
+                            src.display(),
+                            SNAPSHOT_LOCK_TIMEOUT.as_secs()
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    // A WAL source must stay WAL, or a restore would hand ZCode a
+    // rollback-journal database where it expects WAL.
+    let is_wal: String = source
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .map_err(sql_to_io)?;
+    if is_wal.eq_ignore_ascii_case("wal") {
+        target
+            .execute_batch("PRAGMA journal_mode=WAL;")
+            .map_err(sql_to_io)?;
     }
     Ok(())
+}
+
+fn sql_to_io(e: rusqlite::Error) -> io::Error {
+    io::Error::other(e)
 }
 
 #[derive(Debug, Clone, Serialize)]
