@@ -830,6 +830,61 @@ fn limited_mode_threshold_bounds_are_enforced() {
         .is_ok());
 }
 
+/// Third-party data may store epoch-ms as a float (list_sessions has tolerated
+/// it since 1.1). The idle check and the detail view must read it the same way.
+#[test]
+fn idle_check_and_detail_view_read_real_typed_timestamps() {
+    let fx = make_fixture();
+    crate::set_zcode_running_override(Some(true));
+    let con = Connection::open(fx.paths.db_path.clone()).unwrap();
+    // a non-integral value stays REAL in an INTEGER-affinity column
+    let now = chrono::Utc::now().timestamp_millis() as f64 + 0.5;
+    con.execute(
+        "UPDATE session SET time_updated = ?1 WHERE id = ?2",
+        rusqlite::params![now, ROOT],
+    )
+    .unwrap();
+    con.execute(
+        "UPDATE session SET time_created = 1000.5, time_updated = 2000.5 WHERE id = ?1",
+        [KEEP],
+    )
+    .unwrap();
+    let kind = |id: &str| {
+        con.query_row(
+            "SELECT typeof(time_updated) FROM session WHERE id = ?1",
+            [id],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(kind(ROOT), "real");
+    assert_eq!(kind(KEEP), "real");
+    con.close().unwrap();
+
+    // archived, but updated a moment ago: must be refused. It used to pass,
+    // because the unreadable row was dropped and "no timestamp" meant idle.
+    let err = fx
+        .store
+        .execute_delete_with_policy(&[ROOT.to_string()], RunningPolicy::Limited { idle_minutes: 60 })
+        .unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            crate::Error::Limited { violations }
+                if violations == &vec![(ROOT.to_string(), "too_recent")]
+        ),
+        "expected too_recent, got {err:?}"
+    );
+    let still_there = Connection::open(fx.paths.db_path.clone()).unwrap();
+    assert_eq!(count(&still_there, "SELECT COUNT(*) FROM session"), 3);
+    still_there.close().unwrap();
+
+    // and "View" must open such a session instead of failing
+    let detail = fx.store.session_detail(KEEP).unwrap().unwrap();
+    assert_eq!((detail.created_ms, detail.updated_ms), (1000, 2000));
+    assert!(!detail.messages.is_empty());
+}
+
 #[test]
 fn refuse_and_full_mode_interplay() {
     // running + Refuse -> refused

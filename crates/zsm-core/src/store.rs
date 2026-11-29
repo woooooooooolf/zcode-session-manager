@@ -417,8 +417,10 @@ impl Store {
                         r.get::<_, Option<String>>(1)?.unwrap_or_default(),
                         r.get::<_, Option<String>>(2)?.unwrap_or_default(),
                         r.get::<_, Option<String>>(3)?.unwrap_or_default(),
-                        r.get::<_, Option<i64>>(4)?.unwrap_or(0),
-                        r.get::<_, Option<i64>>(5)?.unwrap_or(0),
+                        // col_ms, not Option<i64>: a REAL-typed timestamp must
+                        // not fail the whole row and hide a session the list shows
+                        Self::col_ms(r, 4)?,
+                        Self::col_ms(r, 5)?,
                     ))
                 },
             )
@@ -742,10 +744,10 @@ impl Store {
             );
             let mut stmt = con.prepare(&sql)?;
             let rows = stmt.query_map(params_from_iter(all_ids.iter()), |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, Option<i64>>(1)?.unwrap_or(0),
-                ))
+                // col_ms, not Option<i64>: a REAL-typed time_updated used to fail
+                // this row, `flatten` dropped it, and the session then counted as
+                // idle since epoch 0 - i.e. the idle check silently passed
+                Ok((r.get::<_, String>(0)?, Self::col_ms(r, 1)?))
             })?;
             for row in rows.flatten() {
                 updated.insert(row.0, row.1);
