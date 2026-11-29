@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/); tags are
 - 受限模式的闲置判定与“查看”详情现在能读取 REAL 类型的时间戳（部分数据会把毫秒存成浮点）。原先这类行在闲置判定里被静默丢弃，会话因此被当作“自 1970 年起一直闲置”而放行；详情视图则直接报错。
 - 受限模式的判定与列表、帮助文案对齐：闲置时间取正文 `time_updated` 与索引 `updated_at` 中较新者（原实现只要存在正文行就忽略索引时间）；CLI 侧软删除（正文 `time_deleted`）与索引软删除同样算作“已删除”（原先列表显示可删、后端却拒绝）；判定所用的同一时间戳以 `freshnessMs` 下发，列表的置灰与后端一致；备份完成后、真正删除前再判定一次，ZCode 在备份期间启动或触碰会话不会被漏判；仅通过 `session_task_link` 关联的子会话在列表中归到其父会话之下，与级联范围一致。
 - 索引清理失败不再中断删除：正文与文件删完之后，若索引库无法写入（只读、被占用超过等待时间等），原先直接报错并跳过后续校验，备份位置和“已删除的内容”都不告知。现在作为结果中的警告呈现，完整性校验照常执行。另外，删除在进程内串行执行，两次删除不会交错进行备份与校验。
+- 删除执行期间进入忙状态：行内“删除”、“删除选中”与刷新按钮禁用，工具栏显示“正在删除…”，无法再次发起删除（原先确认框一关闭，窗口看起来毫无反应，可以并发触发第二次删除）。删除失败后也会重新加载列表，不再显示磁盘上已经不存在的会话；扫描失败时清空残留的勾选。
 <!-- en -->
 ### Changed
 - README (zh/en) repositioned: ZCode now ships native deletion on the "Archived sessions"
@@ -29,6 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/); tags are
 - The limited-mode idle check and the detail view now read REAL-typed timestamps (some data stores epoch-ms as floats). Such a row used to be dropped silently by the idle check, which made the session look idle since 1970 and let it through; the detail view failed outright.
 - Limited mode now matches what the list and the help text promise. Idleness is judged on the newer of the content `time_updated` and the index `updated_at` (the index time was ignored whenever a content row existed); a CLI-side soft delete (content `time_deleted`) counts like an index soft delete (the list offered the row, the backend refused it); the list receives the same timestamp as `freshnessMs`, so greyed-out rows match the backend; the policy is evaluated again after the backup and right before anything is removed, so ZCode starting or touching a session during a long backup cannot slip through; sub-agent sessions linked only through `session_task_link` are listed under their parent, as the cascade treats them.
 - An index-cleanup failure no longer aborts the delete. The tasks index is cleaned last, after the content and the files are gone; when it could not be written (read-only, locked longer than the busy timeout) the run used to return an error that skipped the integrity check and told the user neither the backup location nor what had already been removed. It is now a warning in the result and the integrity check still runs. Deletes are also serialized inside the process, so two of them never interleave their backup and verify steps.
+- A running deletion now puts the window into a busy state: the per-row Delete, Delete selected and Refresh controls are disabled, the toolbar shows "Deleting…", and no second deletion can be started (the confirm dialog used to close at once and leave the window looking idle, so a second delete could run concurrently). The list is also reloaded after a failed deletion instead of still showing sessions that are gone from disk, and a failed scan clears the stale selection.
 
 ## [1.6.1] - 2026-11-13
 <!-- zh -->

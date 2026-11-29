@@ -22,6 +22,7 @@ window.addEventListener("unhandledrejection", (e) => {
 let STATE = null; // app_state payload (settings, compat, integrity, zcode_running)
 let SESSIONS = [];
 let SELECTED = new Set();
+let BUSY = false; // a deletion is in flight: buttons greyed, no refresh, no second run
 let LAST_RESULT = null; // backup dir of the last delete, for "open folder"
 let SCAN_ERROR = null;
 let FILTER = new Set(); // categories: active/archived/pinned/child/ghost (empty = all)
@@ -265,10 +266,13 @@ async function refresh() {
   } catch (e) {
     SCAN_ERROR = e;
     SESSIONS = [];
+    // the selection refers to rows that are no longer on screen
+    SELECTED.clear();
     $("errorStateMsg").textContent = `${t("err.scan")}\n${errText(e)}`;
     showTableState("error");
     renderBanners();
     renderFooter();
+    updateSelInfo();
   }
 }
 
@@ -290,6 +294,8 @@ function coreOpsAllowed() {
 /// references).
 function rowDeletable(s) {
   if (!coreOpsAllowed()) return false;
+  // a delete is running: nothing starts a second one (see executeDelete)
+  if (BUSY) return false;
   if (!STATE.zcodeRunning) return true;
   const idleMin = (STATE.settings && STATE.settings.idleMinutes) || 60;
   // freshnessMs is the newer of the content and index timestamps - the same
@@ -555,20 +561,26 @@ function renderTable() {
 
 function updateSelInfo() {
   const n = SELECTED.size;
-  $("selInfo").textContent = n ? t("sel.count", { n }) : "";
-  $("deleteSelBtn").disabled = n === 0 || !coreOpsAllowed();
+  $("selInfo").textContent = BUSY ? t("del.running") : n ? t("sel.count", { n }) : "";
+  $("deleteSelBtn").disabled = BUSY || n === 0 || !coreOpsAllowed();
 }
 
 function bindToolbar() {
   $("search").addEventListener("input", renderTable);
-  $("refreshBtn").addEventListener("click", refresh);
+  // no reload from under a running deletion
+  $("refreshBtn").addEventListener("click", () => {
+    if (!BUSY) refresh();
+  });
   $("checkAll").addEventListener("change", () => {
+    if (BUSY) return;
     const rows = visibleSessions().filter((s) => rowDeletable(s));
     if ($("checkAll").checked) rows.forEach((s) => SELECTED.add(s.id));
     else rows.forEach((s) => SELECTED.delete(s.id));
     renderTable();
   });
-  $("deleteSelBtn").addEventListener("click", () => openDeleteDialog([...SELECTED]));
+  $("deleteSelBtn").addEventListener("click", () => {
+    if (!BUSY) openDeleteDialog([...SELECTED]);
+  });
 }
 
 // ---------- detail dialog ----------
@@ -645,6 +657,7 @@ async function openDetail(id) {
 // ---------- delete flow ----------
 
 async function openDeleteDialog(ids) {
+  if (BUSY) return;
   if (!coreOpsAllowed()) {
     toast(STATE && STATE.zcodeRunning ? t("banner.limited", { n: fmtDuration(60) }) : t("banner.compat"));
     return;
@@ -708,15 +721,28 @@ async function openDeleteDialog(ids) {
 }
 
 async function executeDelete(ids) {
-  let res;
+  // A deletion takes seconds (snapshot, delete, two integrity checks). Until
+  // it returns nothing may start another one or reload the list, and the user
+  // has to see that it is running - the confirm dialog used to close right
+  // away and leave the window looking idle.
+  BUSY = true;
+  $("refreshBtn").disabled = true;
+  renderTable();
   try {
-    res = await invoke("delete_execute", { ids });
-  } catch (e) {
-    toast(errText(e));
-    return;
+    let res;
+    try {
+      res = await invoke("delete_execute", { ids });
+    } catch (e) {
+      toast(errText(e));
+      return;
+    }
+    showResult(res);
+  } finally {
+    // success or not, the databases may have changed: reload what is left
+    BUSY = false;
+    $("refreshBtn").disabled = false;
+    await refresh();
   }
-  showResult(res);
-  await refresh();
 }
 
 function showResult(res) {
