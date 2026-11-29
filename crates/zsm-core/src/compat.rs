@@ -178,6 +178,16 @@ fn check_index_db(con: &Connection, problems: &mut Vec<String>) {
             problems.push(format!("tasks-index: `{t}` is missing column `{col}`"));
         }
     }
+    // sort hints of the task-group view; task nodes are keyed inside node_key
+    if tables.contains("task_group_view_node_orders") {
+        for req in ["node_type", "node_key"] {
+            if !columns(con, "task_group_view_node_orders").contains(req) {
+                problems.push(format!(
+                    "tasks-index: `task_group_view_node_orders` is missing column `{req}`"
+                ));
+            }
+        }
+    }
 }
 
 /// All tables we might touch that actually exist in the content db.

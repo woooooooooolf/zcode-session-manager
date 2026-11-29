@@ -35,7 +35,7 @@ CREATE TABLE input_history (id TEXT PRIMARY KEY, project_id TEXT, session_id TEX
 CREATE TABLE session_task_link (id TEXT PRIMARY KEY, parent_session_id TEXT, child_session_id TEXT);
 CREATE TABLE workflow_run (id TEXT PRIMARY KEY, parent_session_id TEXT);
 CREATE TABLE workflow_event (id TEXT PRIMARY KEY, run_id TEXT);
-CREATE TABLE workflow_activity (id TEXT PRIMARY KEY, run_id TEXT);
+CREATE TABLE workflow_activity (id TEXT PRIMARY KEY, run_id TEXT, child_session_id TEXT);
 CREATE TABLE dwf_run (id TEXT PRIMARY KEY, parent_session_id TEXT);
 CREATE TABLE dwf_node (id INTEGER PRIMARY KEY, run_id TEXT);
 CREATE TABLE dwf_event (id INTEGER PRIMARY KEY, run_id TEXT);
@@ -56,6 +56,7 @@ CREATE TABLE off_peak_tasks (off_peak_task_id TEXT PRIMARY KEY, session_id TEXT)
 CREATE TABLE automations (automation_id TEXT PRIMARY KEY, target_task_id TEXT, enabled INTEGER DEFAULT 1);
 CREATE TABLE session_creation_commands (workspace_key TEXT, client_id TEXT, command_id TEXT, session_id TEXT);
 CREATE TABLE task_purge (workspace_key TEXT, task_id TEXT, state TEXT);
+CREATE TABLE task_group_view_node_orders (node_type TEXT, node_key TEXT, sort_order INTEGER, created_at INTEGER, updated_at INTEGER);
 ";
 
 const ROOT: &str = "sess_root0000-0000-0000-000000000001";
@@ -111,7 +112,13 @@ fn make_fixture() -> Fixture {
         .unwrap();
     con.execute("INSERT INTO workflow_run VALUES ('wr1', ?1)", [ROOT]).unwrap();
     con.execute("INSERT INTO workflow_event VALUES ('we1', 'wr1')", []).unwrap();
-    con.execute("INSERT INTO workflow_activity VALUES ('wa1', 'wr1')", []).unwrap();
+    con.execute("INSERT INTO workflow_activity VALUES ('wa1', 'wr1', NULL)", []).unwrap();
+    // an activity that names the child session a step spawned (no run of its own)
+    con.execute(
+        "INSERT INTO workflow_activity VALUES ('wa-child', NULL, ?1)",
+        [CHILD],
+    )
+    .unwrap();
     // dwf journal: dwf1 belongs to ROOT (actor names CHILD as its session);
     // dwf2 belongs to KEEP and must survive a ROOT-tree delete untouched
     con.execute("INSERT INTO dwf_run VALUES ('dwf1', ?1)", [ROOT]).unwrap();
@@ -175,6 +182,23 @@ fn make_fixture() -> Fixture {
         [ROOT],
     )
     .unwrap();
+    // sort hints of a task-group view: ROOT keyed the way the live index does
+    // it (JSON pair [workspace, task_id]), KEEP by its bare id
+    for (i, (node, key)) in [
+        ("group", "grp-1".to_string()),
+        ("task", format!(r#"["D:\\proj\\demo","{ROOT}"]"#)),
+        ("task", KEEP.to_string()),
+        ("project", "proj-1".to_string()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        con.execute(
+            "INSERT INTO task_group_view_node_orders VALUES (?1, ?2, ?3, 1000, 1000)",
+            rusqlite::params![node, key, i as i64],
+        )
+        .unwrap();
+    }
     con.close().unwrap();
 
     // disk artifacts
@@ -1075,6 +1099,53 @@ fn cascade_follows_session_task_link_edges() {
         ),
         0
     );
+}
+
+/// Two places a deleted session used to stay referenced: the task-group view's
+/// sort hints (keyed by [workspace, task_id] JSON in the live index, by the
+/// bare id in demo data) and workflow activities that name the spawned child.
+#[test]
+fn cascade_reaches_view_sort_hints_and_activity_child_rows() {
+    let fx = make_fixture();
+
+    // the child on its own
+    fx.store.execute_delete(&[CHILD.to_string()]).unwrap();
+    let con = Connection::open(fx.paths.db_path.clone()).unwrap();
+    assert_eq!(
+        count(&con, "SELECT COUNT(*) FROM workflow_activity WHERE id = 'wa-child'"),
+        0,
+        "the activity naming the deleted child must go"
+    );
+    assert_eq!(count(&con, "SELECT COUNT(*) FROM workflow_activity"), 1);
+    con.close().unwrap();
+    let con = Connection::open(fx.paths.tasks_db.clone()).unwrap();
+    assert_eq!(count(&con, "SELECT COUNT(*) FROM task_group_view_node_orders"), 4);
+    con.close().unwrap();
+
+    // the root: its JSON-keyed hint, and its run's activity rows
+    let r = fx.store.execute_delete(&[ROOT.to_string()]).unwrap();
+    assert_eq!(
+        r.index
+            .iter()
+            .find(|c| c.table == "task_group_view_node_orders")
+            .map(|c| c.rows),
+        Some(1)
+    );
+    let con = Connection::open(fx.paths.tasks_db.clone()).unwrap();
+    assert_eq!(
+        count(&con, "SELECT COUNT(*) FROM task_group_view_node_orders WHERE node_type = 'task'"),
+        1,
+        "KEEP's hint stays"
+    );
+    assert_eq!(
+        count(&con, "SELECT COUNT(*) FROM task_group_view_node_orders"),
+        3,
+        "group / project nodes are not task nodes"
+    );
+    con.close().unwrap();
+    let con = Connection::open(fx.paths.db_path.clone()).unwrap();
+    assert_eq!(count(&con, "SELECT COUNT(*) FROM workflow_activity"), 0);
+    con.close().unwrap();
 }
 
 #[test]

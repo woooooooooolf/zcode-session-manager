@@ -20,6 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/); tags are
 - 受限模式下的表头全选：列表里有不可删除的会话时，点表头复选框后它总是弹回未勾选状态，再点也无法取消，只能逐行手动取消。现在表头只针对可操作的行：全选后显示勾选、再点即清除，部分勾选时显示半选状态；手动勾选单行时表头也会同步刷新。
 - 启动时不再闪一下浅色主题和英文界面：主题与语言现在来自一次轻量的设置读取，先于耗时的状态加载（其中包含对两个数据库的完整性检查，实测约 0.7 秒）应用。启动流程原先还会把状态请求发两次，现在只发一次。
 - 兼容性检查补齐索引库一侧：索引清理会触碰的每张表（存在时）都必须带有对应的会话 / 任务 ID 列，结构漂移时在开头就拒绝并指明是哪张表，而不是删到一半才报错。受限模式的自动化引用检查改为出错即拒绝：原先任何读取错误都被吞掉、等同于“没有自动化”。
+- 级联删除补齐两处引用：任务分组视图的排序记录（索引库 `task_group_view_node_orders`，任务节点以“[工作区, 任务 ID]”的 JSON 复合键存放），以及工作流活动里指向派生子会话的 `child_session_id`（与 `dwf_actor` 同样的并集处理）。兼容性检查同步校验前者的两列。只读核验：新谓词在真实索引库上对 102 个任务的命中数与实际存在的排序行逐一吻合。
 <!-- en -->
 ### Changed
 - README (zh/en) repositioned: ZCode now ships native deletion on the "Archived sessions"
@@ -41,6 +42,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/); tags are
 - Header select-all in limited mode: with non-deletable rows in the list the header checkbox snapped back to unchecked after selecting, and the next click re-selected instead of clearing - rows had to be unticked one by one. It now speaks for the rows it can act on: checked after select-all, cleared by the next click, indeterminate when only some are chosen, and it follows manual row ticks too.
 - No more flash of the light theme and English chrome at launch: the theme and language now come from a cheap settings read that is applied before the slow state load (which includes the integrity check of both databases, ~0.7 s measured). The boot sequence also used to request the state twice; it now does once.
 - The compatibility check now covers the tasks-index side too: every table the index cleanup binds an id to must carry that column (when the table is present), so schema drift is refused up front with the table named instead of failing halfway through a delete. Limited mode's automation-reference check fails closed: every read error used to be swallowed and meant "no automations".
+- The cascade now reaches two more references: the task-group view's sort hints (index `task_group_view_node_orders`, where a task node is keyed by the JSON pair [workspace, task_id]) and workflow activities naming the spawned child session via `child_session_id` (the same union dwf_actor already gets). The compatibility check validates the former's two columns. Verified read-only on the live index: for all 102 tasks the new predicate matches exactly the hint rows that exist.
 
 ## [1.6.1] - 2026-11-13
 <!-- zh -->

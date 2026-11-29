@@ -243,12 +243,36 @@ fn cascade_steps(con: &Connection, ids: &[String]) -> Result<Vec<CascadeStep>> {
     }
     if tables.contains("workflow_run") {
         let run_ids = select_ids(con, "workflow_run", "parent_session_id", ids)?;
+        if !run_ids.is_empty() && tables.contains("workflow_event") {
+            steps.push(run_step("workflow_event", &run_ids));
+        }
+        if tables.contains("workflow_activity") {
+            // An activity belongs to a run, but may also name the child
+            // session a step spawned (the legacy journal; dwf_actor below has
+            // the same shape). The union keeps a child that is deleted on its
+            // own from leaving its activity rows behind.
+            let by_child = crate::util::columns(con, "workflow_activity").contains("child_session_id");
+            let step = match (run_ids.is_empty(), by_child) {
+                (false, false) => Some(run_step("workflow_activity", &run_ids)),
+                (true, false) => None,
+                (true, true) => Some(CascadeStep {
+                    table: "workflow_activity".into(),
+                    where_sql: format!("child_session_id IN ({})", qm(ids.len())),
+                    params: ids.to_vec(),
+                }),
+                (false, true) => Some(CascadeStep {
+                    table: "workflow_activity".into(),
+                    where_sql: format!(
+                        "run_id IN ({0}) OR child_session_id IN ({1})",
+                        qm(run_ids.len()),
+                        qm(ids.len())
+                    ),
+                    params: run_ids.iter().chain(ids.iter()).cloned().collect(),
+                }),
+            };
+            steps.extend(step);
+        }
         if !run_ids.is_empty() {
-            for t in ["workflow_event", "workflow_activity"] {
-                if tables.contains(t) {
-                    steps.push(run_step(t, &run_ids));
-                }
-            }
             steps.push(CascadeStep {
                 table: "workflow_run".into(),
                 where_sql: format!("id IN ({})", qm(run_ids.len())),
@@ -974,6 +998,21 @@ impl Store {
                     rows: n as i64,
                 });
             }
+        }
+        if tables.contains("task_group_view_node_orders") {
+            // Sort hints of a task-group view. A task node is keyed by the
+            // JSON pair [workspace, task_id] in the live index; demo data uses
+            // the bare id - match either.
+            let sql = format!(
+                "DELETE FROM task_group_view_node_orders WHERE node_type = 'task' \
+                 AND (node_key IN ({0}) OR CASE WHEN json_valid(node_key) THEN json_extract(node_key, '$[1]') END IN ({0}))",
+                qm(ids.len())
+            );
+            let n = tx.execute(&sql, params_from_iter(ids.iter().chain(ids.iter())))?;
+            out.push(RowCount {
+                table: "task_group_view_node_orders".into(),
+                rows: n as i64,
+            });
         }
         if tables.contains("automations") {
             let sql = format!(
