@@ -90,6 +90,7 @@ const I18N = {
 
     "res.title": "删除完成",
     "res.failed": "删除失败",
+    "res.undone": "删除未生效：已从备份恢复",
     "res.rows": "已删除行",
     "res.disk": "已释放磁盘",
     "res.files": "已删除文件",
@@ -283,6 +284,7 @@ const I18N = {
 
     "res.title": "Deletion complete",
     "res.failed": "Deletion failed",
+    "res.undone": "Deletion rolled back: restored from backup",
     "res.rows": "Rows deleted",
     "res.disk": "Disk freed",
     "res.files": "Files removed",

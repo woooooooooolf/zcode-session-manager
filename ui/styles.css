@@ -126,6 +126,8 @@ button:hover:not(:disabled) { background: var(--bg-hover); }
 button:disabled { opacity: 0.45; cursor: not-allowed; }
 button.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
 button.danger { background: var(--danger); color: var(--danger-fg); border-color: var(--danger); }
+/* the result title is not a button; a failed or rolled-back delete reads in the danger colour */
+#resultTitle.danger { color: var(--danger); }
 .icon-btn { padding: 4px 9px; }
 .btn-small { padding: 2px 9px; font-size: 12px; }
 .btn-small + .btn-small { margin-left: 6px; }

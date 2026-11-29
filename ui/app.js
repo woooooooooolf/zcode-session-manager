@@ -749,38 +749,47 @@ function showResult(res) {
   LAST_RESULT = res.backupDir;
   const body = $("resultBody");
   body.textContent = "";
-  const restored = res.integrity && res.integrity.restored;
-  const failed = res.integrity && !res.integrity.passed;
+  const itg = res.integrity;
+  // The backend verifies again after an automatic restore, so a restore that
+  // worked arrives as passed:true + restored:true. Whether the deletion still
+  // stands is `restored`, not `passed`: judged on `passed` alone this dialog
+  // announced a rolled-back delete as "complete" with an "integrity check
+  // passed" in the warning box and the statistics of rows that were put back.
+  const restored = !!(itg && itg.restored);
+  const failed = !!itg && !itg.passed;
 
-  $("resultTitle").textContent = failed ? t("res.failed") : t("res.title");
-  if (failed) $("resultTitle").classList.add("danger");
-  else $("resultTitle").classList.remove("danger");
+  $("resultTitle").textContent = restored ? t("res.undone") : failed ? t("res.failed") : t("res.title");
+  $("resultTitle").classList.toggle("danger", restored || failed);
 
-  const kv = el("div", "plan-kv");
-  const addKv = (k, v) => {
-    kv.appendChild(el("span", "k", k));
-    kv.appendChild(el("span", "v", v));
-  };
-  const rows = res.deleted.map((c) => `${c.table}=${c.rows}`).filter((s) => !s.endsWith("=0")).join(", ");
-  addKv(t("res.rows"), rows || "-");
-  addKv(t("res.files"), String(res.disk.files));
-  addKv(t("res.disk"), fmtBytes(res.disk.bytes));
-  body.appendChild(kv);
+  // statistics of a deletion that was undone would only mislead
+  if (!restored) {
+    const kv = el("div", "plan-kv");
+    const addKv = (k, v) => {
+      kv.appendChild(el("span", "k", k));
+      kv.appendChild(el("span", "v", v));
+    };
+    const rows = res.deleted.map((c) => `${c.table}=${c.rows}`).filter((s) => !s.endsWith("=0")).join(", ");
+    addKv(t("res.rows"), rows || "-");
+    addKv(t("res.files"), String(res.disk.files));
+    addKv(t("res.disk"), fmtBytes(res.disk.bytes));
+    body.appendChild(kv);
+  }
 
   body.appendChild(el("p", "", `${t("res.backup")}: `));
   body.appendChild(el("p", "backup-path", res.backupDir));
 
-  if (res.integrity) {
-    const p = el("p", restored ? "restore-warn" : "integrity-ok");
-    p.textContent = failed ? (restored ? t("res.restored") : t("res.restoreFailed")) : t("res.integrityOk");
+  if (itg) {
+    const p = el("p", restored || failed ? "restore-warn" : "integrity-ok");
+    p.textContent = restored ? t("res.restored") : failed ? t("res.restoreFailed") : t("res.integrityOk");
     body.appendChild(p);
-    if (failed && !restored) {
-      for (const e of res.integrity.restoreErrors) body.appendChild(el("p", "restore-warn", e));
+    // a restore that ran but left the database failing reports why here too
+    if (failed) {
+      for (const e of itg.restoreErrors || []) body.appendChild(el("p", "restore-warn", e));
     }
     if (restored) {
       const d = el("details", "restore-log");
       d.appendChild(el("summary", "", t("detail.more")));
-      for (const l of res.integrity.restoreLog) d.appendChild(el("div", "small", l));
+      for (const l of itg.restoreLog || []) d.appendChild(el("div", "small", l));
       body.appendChild(d);
     }
   }
