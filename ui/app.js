@@ -292,7 +292,10 @@ function rowDeletable(s) {
   if (!coreOpsAllowed()) return false;
   if (!STATE.zcodeRunning) return true;
   const idleMin = (STATE.settings && STATE.settings.idleMinutes) || 60;
-  const updated = s.updatedMs || 0;
+  // freshnessMs is the newer of the content and index timestamps - the same
+  // figure the backend judges on. updatedMs alone made ghosts (always 0) and
+  // index-side updates look idle here while the backend refused them.
+  const updated = s.freshnessMs || s.updatedMs || 0;
   return (!!s.archived || !!s.deleted) && Date.now() - updated >= idleMin * 60000;
 }
 
@@ -451,8 +454,11 @@ function visibleSessions() {
   for (const arr of kids.values()) arr.sort(cmp);
 
   const out = [];
+  const placed = new Set();
   const walk = (list, depth) => {
     for (const r of list) {
+      if (placed.has(r.id)) continue;
+      placed.add(r.id);
       r._depth = depth;
       out.push(r);
       const k = kids.get(r.id);
@@ -460,6 +466,9 @@ function visibleSessions() {
     }
   };
   walk(roots, 0);
+  // rows caught in a broken parent link (a cycle, or a parent pointing at
+  // itself) are nobody's reachable child; they still have to be listed
+  walk(rows.filter((r) => !placed.has(r.id)), 0);
   return out;
 }
 

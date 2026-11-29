@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/); tags are
 - ZCode 进程探测改在后台线程执行，并且只读取进程名与 PID：原先每次轮询都在界面线程上收集所有进程的详细信息，实测每次约 64 ms 的卡顿，现在约 8 ms。
 - ZCode 运行期间的数据库备份改为 SQLite 一致性快照（备份 API）。原先分别拷贝主文件与 -wal：若两次读取之间 ZCode 恰好完成 checkpoint 并重置 WAL，备份会撕裂或静默缺少已提交的行，而完整性检查仍然显示正常。快照按构造只对应一个已提交的状态，备份过程也不再对实时库做 checkpoint。代价是 231 MB 的库每次备份约 0.9 s（整文件拷贝约 0.1 s）。
 - 受限模式的闲置判定与“查看”详情现在能读取 REAL 类型的时间戳（部分数据会把毫秒存成浮点）。原先这类行在闲置判定里被静默丢弃，会话因此被当作“自 1970 年起一直闲置”而放行；详情视图则直接报错。
+- 受限模式的判定与列表、帮助文案对齐：闲置时间取正文 `time_updated` 与索引 `updated_at` 中较新者（原实现只要存在正文行就忽略索引时间）；CLI 侧软删除（正文 `time_deleted`）与索引软删除同样算作“已删除”（原先列表显示可删、后端却拒绝）；判定所用的同一时间戳以 `freshnessMs` 下发，列表的置灰与后端一致；备份完成后、真正删除前再判定一次，ZCode 在备份期间启动或触碰会话不会被漏判；仅通过 `session_task_link` 关联的子会话在列表中归到其父会话之下，与级联范围一致。
 <!-- en -->
 ### Changed
 - README (zh/en) repositioned: ZCode now ships native deletion on the "Archived sessions"
@@ -25,6 +26,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/); tags are
 - The ZCode process probe runs on a background thread and only reads process names and pids. It used to collect every process detail on the UI thread at each poll — measured ~64 ms stall per poll, now ~8 ms.
 - Database backups taken while ZCode runs are now consistent SQLite snapshots (online backup API). The main file and the -wal sidecar used to be read separately: when ZCode completed a checkpoint and reset the WAL between the two reads, the backup was torn or silently short of committed rows while `integrity_check` still said ok. A snapshot is one committed state by construction, and backing up no longer checkpoints the live database. It costs ~0.9 s per backup of a 231 MB database (a file copy took ~0.1 s).
 - The limited-mode idle check and the detail view now read REAL-typed timestamps (some data stores epoch-ms as floats). Such a row used to be dropped silently by the idle check, which made the session look idle since 1970 and let it through; the detail view failed outright.
+- Limited mode now matches what the list and the help text promise. Idleness is judged on the newer of the content `time_updated` and the index `updated_at` (the index time was ignored whenever a content row existed); a CLI-side soft delete (content `time_deleted`) counts like an index soft delete (the list offered the row, the backend refused it); the list receives the same timestamp as `freshnessMs`, so greyed-out rows match the backend; the policy is evaluated again after the backup and right before anything is removed, so ZCode starting or touching a session during a long backup cannot slip through; sub-agent sessions linked only through `session_task_link` are listed under their parent, as the cascade treats them.
 
 ## [1.6.1] - 2026-11-13
 <!-- zh -->

@@ -33,6 +33,11 @@ pub struct SessionSummary {
     pub parent_id: Option<String>,
     pub created_ms: i64,
     pub updated_ms: i64,
+    /// The newer of the content row's `time_updated` and the tasks-index
+    /// `updated_at` (the index value alone for ghosts): the timestamp the
+    /// limited-mode idle rule is judged on, so the UI can pre-judge rows
+    /// exactly like `limited_violations` does.
+    pub freshness_ms: i64,
     pub message_count: Option<i64>,
     pub child_count: i64,
     pub archived: bool,
@@ -156,6 +161,17 @@ fn select_ids(con: &Connection, table: &str, col: &str, ids: &[String]) -> Resul
         .query_map(params_from_iter(ids.iter()), |r| r.get::<_, String>(0))?
         .filter_map(|r| r.ok())
         .collect())
+}
+
+/// `session.time_deleted` (ZCode 0.16.9 / 3.16.2+, CLI-side soft delete) as a
+/// 0/1 SQL expression; a literal 0 on layouts that predate the column.
+/// `prefix` is the table alias a query refers to `session` by.
+fn content_deleted_expr(con: &Connection, prefix: &str) -> String {
+    if crate::util::columns(con, "session").contains("time_deleted") {
+        format!("{prefix}time_deleted IS NOT NULL")
+    } else {
+        "0".to_string()
+    }
 }
 
 fn run_step(table: &str, run_ids: &[String]) -> CascadeStep {
@@ -287,14 +303,7 @@ impl Store {
 
     pub fn list_sessions(&self) -> Result<Vec<SessionSummary>> {
         let con = open_ro(&self.paths.db_path)?;
-        // `session.time_deleted` (ZCode 0.16.9 / 3.16.2+, CLI-side soft delete)
-        // feeds the deleted flag when present; older layouts select a literal 0
-        let sess_cols = crate::util::columns(&con, "session");
-        let content_deleted = if sess_cols.contains("time_deleted") {
-            "s.time_deleted IS NOT NULL"
-        } else {
-            "0"
-        };
+        let content_deleted = content_deleted_expr(&con, "s.");
         let mut stmt = con.prepare(&format!(
             "SELECT s.id, s.title, s.task_type, s.directory, s.parent_id, \
                     s.time_created, s.time_updated, {content_deleted}, \
@@ -303,6 +312,7 @@ impl Store {
              FROM session s"
         ))?;
         let rows = stmt.query_map([], |r| {
+            let updated_ms = Self::col_ms(r, 6)?;
             Ok(SessionSummary {
                 id: r.get(0)?,
                 title: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
@@ -310,8 +320,9 @@ impl Store {
                 project: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
                 parent_id: r.get(4)?,
                 created_ms: Self::col_ms(r, 5)?,
-                updated_ms: Self::col_ms(r, 6)?,
-                deleted: r.get::<_, Option<i64>>(7)?.unwrap_or(0) != 0,
+                updated_ms,
+                freshness_ms: updated_ms,
+                deleted: r.get::<_, i64>(7)? != 0,
                 message_count: r.get(8).ok(),
                 child_count: r.get::<_, Option<i64>>(9)?.unwrap_or(0),
                 archived: false,
@@ -330,11 +341,12 @@ impl Store {
         }
         let flags = self.index_flags();
         if let Some(map) = &flags {
-            for (id, (archived, pinned, deleted, _updated)) in map {
+            for (id, (archived, pinned, deleted, idx_updated)) in map {
                 if let Some(s) = out.iter_mut().find(|s| &s.id == id) {
                     s.archived = *archived;
                     s.pinned = *pinned;
                     s.deleted = s.deleted || *deleted;
+                    s.freshness_ms = s.freshness_ms.max(*idx_updated);
                 } else {
                     out.push(SessionSummary {
                         id: id.clone(),
@@ -344,6 +356,7 @@ impl Store {
                         parent_id: None,
                         created_ms: 0,
                         updated_ms: 0,
+                        freshness_ms: *idx_updated,
                         message_count: None,
                         child_count: 0,
                         archived: *archived,
@@ -355,6 +368,17 @@ impl Store {
                 }
             }
         }
+        // A sub-agent session registered only in session_task_link is deleted
+        // together with its link parent (see cascade_ids), so it belongs under
+        // that parent in the list as well.
+        let links = self.link_parents();
+        for s in &mut out {
+            if s.parent_id.is_none() {
+                if let Some(parent) = links.get(&s.id) {
+                    s.parent_id = Some(parent.clone());
+                }
+            }
+        }
         for s in &mut out {
             if s.ghost {
                 s.title = String::new(); // frontend renders the ghost label
@@ -362,6 +386,40 @@ impl Store {
             s.disk_bytes = disk::usage(&self.paths.cli_dir, &s.id);
         }
         Ok(out)
+    }
+
+    /// child session id → parent session id from `session_task_link` (ZCode
+    /// 3.16.3+). Empty when the table is absent or unreadable: this only
+    /// shapes the tree in the list, the cascade does not depend on it.
+    fn link_parents(&self) -> HashMap<String, String> {
+        let mut map = HashMap::new();
+        let Ok(con) = open_ro(&self.paths.db_path) else {
+            return map;
+        };
+        if !existing_tables(&con).contains("session_task_link") {
+            return map;
+        }
+        let Ok(mut stmt) = con
+            .prepare("SELECT parent_session_id, child_session_id FROM session_task_link")
+        else {
+            return map;
+        };
+        let Ok(rows) = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, Option<String>>(0)?,
+                r.get::<_, Option<String>>(1)?,
+            ))
+        }) else {
+            return map;
+        };
+        for (parent, child) in rows.flatten() {
+            if let (Some(parent), Some(child)) = (parent, child) {
+                if !parent.is_empty() && !child.is_empty() && parent != child {
+                    map.entry(child).or_insert(parent);
+                }
+            }
+        }
+        map
     }
 
     /// task_id → (archived, pinned, deleted, updated_at) from the tasks index;
@@ -394,7 +452,9 @@ impl Store {
                     r.get::<_, Option<i64>>(1)?.unwrap_or(0) != 0,
                     r.get::<_, Option<i64>>(2)?.unwrap_or(0) != 0,
                     r.get::<_, Option<i64>>(3)?.unwrap_or(0) != 0,
-                    r.get::<_, Option<i64>>(4)?.unwrap_or(0),
+                    // col_ms: a REAL-typed updated_at must not cost the task
+                    // all of its flags (archived would read as false)
+                    Self::col_ms(r, 4)?,
                 ))
             })
             .ok()?;
@@ -557,28 +617,34 @@ impl Store {
 
         let mut metas = Vec::new();
         if !all_ids.is_empty() {
+            // title plus the CLI-side soft-delete marker, so the plan shows
+            // the same [D] the list does
             let sql = format!(
-                "SELECT id, title FROM session WHERE id IN ({})",
+                "SELECT id, title, {} FROM session WHERE id IN ({})",
+                content_deleted_expr(&con, ""),
                 qm(all_ids.len())
             );
-            let rows: HashMap<String, String> = con
+            let rows: HashMap<String, (String, bool)> = con
                 .prepare(&sql)?
                 .query_map(params_from_iter(all_ids.iter()), |r| {
                     Ok((
                         r.get::<_, String>(0)?,
                         r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                        r.get::<_, i64>(2)? != 0,
                     ))
                 })?
                 .filter_map(|r| r.ok())
+                .map(|(id, title, cli_deleted)| (id, (title, cli_deleted)))
                 .collect();
             let flags = self.index_flags().unwrap_or_default();
             for id in &all_ids {
+                let (title, cli_deleted) = rows.get(id).cloned().unwrap_or_default();
                 metas.push(IdMeta {
                     id: id.clone(),
-                    title: rows.get(id).cloned().unwrap_or_default(),
+                    title,
                     ghost: !rows.contains_key(id),
                     archived: flags.get(id).map(|f| f.0).unwrap_or(false),
-                    deleted: flags.get(id).map(|f| f.2).unwrap_or(false),
+                    deleted: flags.get(id).map(|f| f.2).unwrap_or(false) || cli_deleted,
                 });
             }
         }
@@ -635,20 +701,9 @@ impl Store {
             return Err(Error::Other("no sessions matched the selection".into()));
         }
 
-        if crate::zcode_running() {
-            match policy {
-                RunningPolicy::Refuse => return Err(Error::ZcodeRunning),
-                RunningPolicy::Limited { idle_minutes } => {
-                    let violations =
-                        self.limited_violations(&plan.all_ids, &plan.roots, idle_minutes)?;
-                    if !violations.is_empty() {
-                        return Err(Error::Limited { violations });
-                    }
-                }
-            }
-        }
+        self.check_running_policy(&plan, policy)?;
 
-        // 1. backup (simple copy, timestamped dir)
+        // 1. backup (database snapshots + session files, timestamped dir)
         let backup_dir = backup::new_backup_dir(&self.paths, self.backups_dir.as_deref())?;
         backup::copy_database(&self.paths.db_path, &backup_dir)?;
         backup::copy_database(&self.paths.tasks_db, &backup_dir)?;
@@ -666,6 +721,10 @@ impl Store {
                 "disk": records,
             }),
         )?;
+        // The backup of a large database takes a while and ZCode may have
+        // started or touched a session meanwhile: judge again right before
+        // anything is removed. Nothing is deleted if this fails.
+        self.check_running_policy(&plan, policy)?;
 
         // 2. content
         let deleted = self.delete_content(&plan.all_ids)?;
@@ -724,9 +783,10 @@ impl Store {
     ///   (freshness = max(db session.time_updated, tasks-index updated_at))
     /// - every id must not be referenced by an enabled automation
     /// - root sessions must additionally be archived or already soft-deleted
-    ///   in the index (ZCode treats those as gone too); cascade children are
-    ///   exempt because ZCode does not propagate the archived flag to forks —
-    ///   requiring it would make most archived trees with forks undeletable
+    ///   (index `deleted` / `cli_deleted`, or the content row's `time_deleted`;
+    ///   ZCode treats all of them as gone too). Cascade children are exempt
+    ///   because ZCode does not propagate the archived flag to forks: requiring
+    ///   it would make most archived trees with forks undeletable
     fn limited_violations(
         &self,
         all_ids: &[String],
@@ -735,11 +795,13 @@ impl Store {
     ) -> Result<Vec<(String, &'static str)>> {
         let mut violations = Vec::new();
 
-        let mut updated: HashMap<String, i64> = HashMap::new();
+        // content side: time_updated plus the CLI-side soft-delete marker
+        let mut content: HashMap<String, (i64, bool)> = HashMap::new();
         if !all_ids.is_empty() {
             let con = open_ro(&self.paths.db_path)?;
             let sql = format!(
-                "SELECT id, time_updated FROM session WHERE id IN ({})",
+                "SELECT id, time_updated, {} FROM session WHERE id IN ({})",
+                content_deleted_expr(&con, ""),
                 qm(all_ids.len())
             );
             let mut stmt = con.prepare(&sql)?;
@@ -747,10 +809,14 @@ impl Store {
                 // col_ms, not Option<i64>: a REAL-typed time_updated used to fail
                 // this row, `flatten` dropped it, and the session then counted as
                 // idle since epoch 0 - i.e. the idle check silently passed
-                Ok((r.get::<_, String>(0)?, Self::col_ms(r, 1)?))
+                Ok((
+                    r.get::<_, String>(0)?,
+                    Self::col_ms(r, 1)?,
+                    r.get::<_, i64>(2)? != 0,
+                ))
             })?;
             for row in rows.flatten() {
-                updated.insert(row.0, row.1);
+                content.insert(row.0, (row.1, row.2));
             }
         }
 
@@ -780,13 +846,15 @@ impl Store {
         let cutoff = chrono::Utc::now().timestamp_millis() - idle_minutes.saturating_mul(60_000);
         let roots_set: HashSet<&String> = roots.iter().collect();
         for id in all_ids {
-            let sess_updated = updated.get(id).copied();
+            let (sess_updated, cli_deleted) = content.get(id).copied().unwrap_or((0, false));
             let (archived, deleted, idx_updated) = idx
                 .as_ref()
                 .and_then(|m| m.get(id))
-                .map(|(a, _p, d, u)| (*a, *d, Some(*u)))
-                .unwrap_or((false, false, None));
-            let effective = sess_updated.or(idx_updated).unwrap_or(0);
+                .map(|(a, _p, d, u)| (*a, *d, *u))
+                .unwrap_or((false, false, 0));
+            // the newer of the two, as documented: the index time alone used
+            // to be ignored whenever a content row existed
+            let effective = sess_updated.max(idx_updated);
             if effective > cutoff {
                 violations.push((id.clone(), "too_recent"));
                 continue;
@@ -795,11 +863,31 @@ impl Store {
                 violations.push((id.clone(), "automation_ref"));
                 continue;
             }
-            if roots_set.contains(id) && !archived && !deleted {
+            if roots_set.contains(id) && !archived && !deleted && !cli_deleted {
                 violations.push((id.clone(), "not_archived"));
             }
         }
         Ok(violations)
+    }
+
+    /// The running-policy gate. Evaluated before the backup (fail fast) and
+    /// again after it: the backup of a large database takes a while, and the
+    /// decision has to match the state that is actually deleted.
+    fn check_running_policy(&self, plan: &DeletePlan, policy: RunningPolicy) -> Result<()> {
+        if !crate::zcode_running() {
+            return Ok(());
+        }
+        match policy {
+            RunningPolicy::Refuse => Err(Error::ZcodeRunning),
+            RunningPolicy::Limited { idle_minutes } => {
+                let violations = self.limited_violations(&plan.all_ids, &plan.roots, idle_minutes)?;
+                if violations.is_empty() {
+                    Ok(())
+                } else {
+                    Err(Error::Limited { violations })
+                }
+            }
+        }
     }
 
     fn integrity_snapshot(&self) -> Vec<DbCheck> {

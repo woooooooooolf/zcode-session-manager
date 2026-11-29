@@ -886,6 +886,99 @@ fn idle_check_and_detail_view_read_real_typed_timestamps() {
 }
 
 #[test]
+fn limited_mode_treats_a_cli_soft_delete_like_an_index_soft_delete() {
+    let fx = make_fixture();
+    crate::set_zcode_running_override(Some(true));
+    // session.time_deleted set, index flags untouched: KEEP is neither
+    // archived nor index-deleted
+    let con = Connection::open(fx.paths.db_path.clone()).unwrap();
+    con.execute_batch("ALTER TABLE session ADD COLUMN time_deleted INTEGER;")
+        .unwrap();
+    con.execute(
+        "UPDATE session SET time_deleted = 1789000000000 WHERE id = ?1",
+        [KEEP],
+    )
+    .unwrap();
+    con.close().unwrap();
+
+    let plan = fx.store.plan_delete(&[KEEP.to_string()]).unwrap();
+    assert!(plan.metas[0].deleted, "the plan must show the same [D] as the list");
+
+    // the list showed this session as deletable; the backend used to answer not_archived
+    fx.store
+        .execute_delete_with_policy(&[KEEP.to_string()], RunningPolicy::Limited { idle_minutes: 60 })
+        .unwrap();
+}
+
+#[test]
+fn limited_mode_judges_idleness_on_the_newer_timestamp() {
+    let fx = make_fixture();
+    crate::set_zcode_running_override(Some(true));
+    // the content row says 2000 (idle), the tasks index says "a moment ago"
+    let con = Connection::open(fx.paths.tasks_db.clone()).unwrap();
+    con.execute(
+        "UPDATE tasks SET updated_at = ?1 WHERE task_id = ?2",
+        rusqlite::params![chrono::Utc::now().timestamp_millis(), ROOT],
+    )
+    .unwrap();
+    con.close().unwrap();
+    let err = fx
+        .store
+        .execute_delete_with_policy(&[ROOT.to_string()], RunningPolicy::Limited { idle_minutes: 60 })
+        .unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            crate::Error::Limited { violations }
+                if violations == &vec![(ROOT.to_string(), "too_recent")]
+        ),
+        "expected too_recent, got {err:?}"
+    );
+    let con = Connection::open(fx.paths.db_path.clone()).unwrap();
+    assert_eq!(count(&con, "SELECT COUNT(*) FROM session"), 3);
+    con.close().unwrap();
+}
+
+#[test]
+fn list_exposes_the_idle_timestamp_and_link_parents() {
+    let fx = make_fixture();
+    // a sub-agent child that only session_task_link knows about
+    const LINK_ONLY: &str = "sess_linkonly-0000-0000-0000-000000000005";
+    let con = Connection::open(fx.paths.db_path.clone()).unwrap();
+    con.execute(
+        "INSERT INTO session (id, parent_id, directory, title, time_created, time_updated) \
+         VALUES (?1, NULL, 'D:\\proj\\demo', 'link-only', 1000, 2000)",
+        [LINK_ONLY],
+    )
+    .unwrap();
+    con.execute(
+        "INSERT INTO session_task_link VALUES ('l2', ?1, ?2)",
+        rusqlite::params![CHILD, LINK_ONLY],
+    )
+    .unwrap();
+    con.close().unwrap();
+    // index newer than the content row for KEEP
+    let con = Connection::open(fx.paths.tasks_db.clone()).unwrap();
+    con.execute("UPDATE tasks SET updated_at = 5000 WHERE task_id = ?1", [KEEP])
+        .unwrap();
+    con.close().unwrap();
+
+    let sessions = fx.store.list_sessions().unwrap();
+    let get = |id: &str| sessions.iter().find(|s| s.id == id).unwrap();
+    assert_eq!(get(LINK_ONLY).parent_id.as_deref(), Some(CHILD));
+    assert_eq!(
+        get(CHILD).parent_id.as_deref(),
+        Some(ROOT),
+        "a real parent_id wins over a link"
+    );
+    // freshness = max(content, index); the updated column itself is unchanged
+    assert_eq!((get(KEEP).updated_ms, get(KEEP).freshness_ms), (2000, 5000));
+    assert_eq!((get(ROOT).updated_ms, get(ROOT).freshness_ms), (2000, 2000));
+    // a ghost has no content row: its only timestamp is the index one
+    assert_eq!((get(GHOST).updated_ms, get(GHOST).freshness_ms), (0, 1000));
+}
+
+#[test]
 fn refuse_and_full_mode_interplay() {
     // running + Refuse -> refused
     let fx = make_fixture();
