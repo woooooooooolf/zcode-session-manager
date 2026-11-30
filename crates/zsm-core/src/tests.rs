@@ -70,11 +70,20 @@ const GHOST: &str = "sess_ghost00-0000-0000-000000000004";
 static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 struct Fixture {
-    #[allow(dead_code)]
-    root: PathBuf,
     paths: Paths,
     store: Store,
     _guard: std::sync::MutexGuard<'static, ()>,
+}
+
+/// A fixture's directory is throwaway, and nothing used to remove it: every
+/// test run left its databases and backups in the temp dir for good (606
+/// directories / 5 GB had piled up there when this was added).
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        // runs before the fields, so TEST_LOCK is still held; a file that is
+        // still open on Windows just keeps the call from removing everything
+        let _ = std::fs::remove_dir_all(&self.paths.zcode_dir);
+    }
 }
 
 fn make_fixture() -> Fixture {
@@ -219,7 +228,6 @@ fn make_fixture() -> Fixture {
     let paths = Paths::from_zcode_dir(&root);
     let store = Store::new(paths.clone());
     Fixture {
-        root,
         paths,
         store,
         _guard: guard,
@@ -480,6 +488,7 @@ fn backup_snapshot_includes_wal_content_and_keeps_file_settings() {
     let live_before = std::fs::read(&fx.paths.db_path).unwrap();
 
     let dest = temp_dir();
+    let _dest_cleanup = Cleanup(dest.clone());
     backup::copy_database(&fx.paths.db_path, &dest).unwrap();
     // read before any connection closes: closing the last connection to a WAL
     // database checkpoints it, which is SQLite's doing, not the backup's
@@ -818,6 +827,7 @@ fn compat_check_passes_on_valid_layout_and_fails_on_drift() {
 
     // schema drift: drop a required column
     let broken = temp_dir();
+    let _broken_cleanup = Cleanup(broken.clone());
     let cli = broken.join("cli");
     std::fs::create_dir_all(cli.join("db")).unwrap();
     let con = Connection::open(cli.join("db").join("db.sqlite")).unwrap();
