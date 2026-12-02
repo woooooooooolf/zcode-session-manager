@@ -127,6 +127,10 @@ const I18N = {
     "set.pollLabel": "轮询间隔",
     "set.pollHint": "自动探测 ZCode 的启动 / 退出并同步受限模式。间隔越短响应越快，资源占用略高。",
     "set.pollSaved": "已保存：每 {n} 秒",
+    "set.skippedTitle": "无法解析的会话行",
+    "set.skippedLabel": "在顶部提示无法解析的会话行",
+    "set.skippedHint": "默认关闭。开启后，若数据库中存在损坏或无法解析的会话行，将在会话列表顶部显示警告并列出对应行号。",
+    "banner.skipped": "已跳过 {n} 条无法解析的会话行：",
     "unit.seconds": "秒",
 
     "about.title": "关于",
@@ -325,6 +329,10 @@ const I18N = {
     "set.pollLabel": "Polling interval",
     "set.pollHint": "Detects ZCode start / exit automatically and syncs the limited mode. Shorter intervals react faster at slightly higher resource usage.",
     "set.pollSaved": "Saved: every {n} s",
+    "set.skippedTitle": "Unparseable session rows",
+    "set.skippedLabel": "Show warning banner for rows that fail to parse",
+    "set.skippedHint": "Off by default. When enabled, any corrupt or unparseable session rows skipped while loading are listed in a warning banner at the top of the session list.",
+    "banner.skipped": "Skipped {n} unparseable session row(s):",
     "unit.seconds": "s",
 
     "about.title": "About",

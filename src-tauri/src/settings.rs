@@ -37,6 +37,9 @@ pub struct Settings {
     /// User-configured backup directory; None = default `<zcode>/zsm-backups`.
     #[serde(default)]
     pub backups_dir: Option<String>,
+    /// Whether to display a warning banner listing session rows that failed to parse.
+    #[serde(default)]
+    pub show_skipped_rows: bool,
 }
 
 impl Default for Settings {
@@ -48,6 +51,7 @@ impl Default for Settings {
             idle_minutes: default_idle_minutes(),
             poll_seconds: default_poll_seconds(),
             backups_dir: None,
+            show_skipped_rows: false,
         }
     }
 }

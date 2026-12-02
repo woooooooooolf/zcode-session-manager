@@ -150,25 +150,23 @@ fn build_state(mgr: &AppMgr) -> AppStateOut {
                     .to_string(),
             );
             out.compat = Some(zsm_core::compat::check(&paths));
-            out.integrity = vec![
-                DbStatusOut {
-                    db: "db.sqlite".into(),
-                    state: integrity_state(&paths.db_path),
-                    detail: String::new(),
-                },
-                DbStatusOut {
-                    db: "tasks-index.sqlite".into(),
-                    state: integrity_state(&paths.tasks_db),
-                    detail: String::new(),
-                },
-            ];
+            let mut integrity = vec![integrity_out("db.sqlite", &paths.db_path)];
+            if paths.tasks_db.is_file() {
+                integrity.push(integrity_out("tasks-index.sqlite", &paths.tasks_db));
+            }
+            out.integrity = integrity;
         }
     }
     out
 }
 
-fn integrity_state(path: &std::path::Path) -> String {
-    zsm_core::integrity::check_db(path).state
+fn integrity_out(db: &str, path: &std::path::Path) -> DbStatusOut {
+    let s = zsm_core::integrity::check_db(path);
+    DbStatusOut {
+        db: db.into(),
+        state: s.state,
+        detail: s.detail,
+    }
 }
 
 // ---------------- commands ----------------
@@ -292,6 +290,7 @@ fn set_prefs(
     idle_minutes: Option<u32>,
     poll_seconds: Option<u32>,
     backups_dir: Option<String>,
+    show_skipped_rows: Option<bool>,
     mgr: State<AppMgr>,
 ) -> Result<Settings, ApiError> {
     // A custom backup location has to be usable the moment it is saved. It
@@ -337,6 +336,9 @@ fn set_prefs(
             if let Some(value) = backups_dir_change {
                 s.backups_dir = value;
             }
+            if let Some(show) = show_skipped_rows {
+                s.show_skipped_rows = show;
+            }
         })
         .map_err(settings_write_error)?;
     Ok(mgr.settings())
@@ -372,12 +374,27 @@ async fn scan(mgr: State<'_, AppMgr>) -> Result<AppStateOut, ApiError> {
     .map_err(|e| ApiError::simple("join", &e.to_string()))?
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListSessionsOut {
+    pub sessions: Vec<SessionSummary>,
+    pub skipped_rows: Vec<String>,
+}
+
 #[tauri::command]
-async fn list_sessions(mgr: State<'_, AppMgr>) -> Result<Vec<SessionSummary>, ApiError> {
+async fn list_sessions(mgr: State<'_, AppMgr>) -> Result<ListSessionsOut, ApiError> {
     let store = mgr.store()?;
-    tauri::async_runtime::spawn_blocking(move || store.list_sessions().map_err(ApiError::from))
-        .await
-        .map_err(|e| ApiError::simple("join", &e.to_string()))?
+    tauri::async_runtime::spawn_blocking(move || {
+        store
+            .list_sessions_with_skipped()
+            .map(|(sessions, skipped_rows)| ListSessionsOut {
+                sessions,
+                skipped_rows,
+            })
+            .map_err(ApiError::from)
+    })
+    .await
+    .map_err(|e| ApiError::simple("join", &e.to_string()))?
 }
 
 #[tauri::command]

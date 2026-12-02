@@ -21,6 +21,7 @@ window.addEventListener("unhandledrejection", (e) => {
 
 let STATE = null; // app_state payload (settings, compat, integrity, zcode_running)
 let SESSIONS = [];
+let SKIPPED_ROWS = []; // unparseable session rows reported by list_sessions
 let SELECTED = new Set();
 let BUSY = false; // a deletion is in flight: buttons greyed, no refresh, no second run
 let LAST_RESULT = null; // backup dir of the last delete, for "open folder"
@@ -275,18 +276,25 @@ async function refresh() {
   SCAN_ERROR = null;
   showTableState("loading");
   try {
-    const [state, sessions] = await Promise.all([
+    const [state, listOut] = await Promise.all([
       invoke("app_state"),
       invoke("list_sessions"),
     ]);
     STATE = state;
-    SESSIONS = sessions;
+    if (Array.isArray(listOut)) {
+      SESSIONS = listOut;
+      SKIPPED_ROWS = [];
+    } else {
+      SESSIONS = (listOut && listOut.sessions) || [];
+      SKIPPED_ROWS = (listOut && listOut.skippedRows) || [];
+    }
     SELECTED.clear();
     $("langBtn").title = t("lang.label");
     renderAll();
   } catch (e) {
     SCAN_ERROR = e;
     SESSIONS = [];
+    SKIPPED_ROWS = [];
     // the selection refers to rows that are no longer on screen
     SELECTED.clear();
     $("errorStateMsg").textContent = `${t("err.scan")}\n${errText(e)}`;
@@ -373,6 +381,13 @@ function renderBanners() {
   }
   if (STATE.compat && STATE.compat.ok) {
     for (const w of STATE.compat.warnings || []) add("warn", w);
+  }
+  if (STATE.settings && STATE.settings.showSkippedRows && SKIPPED_ROWS.length) {
+    const b = el("div", "banner warn", t("banner.skipped", { n: SKIPPED_ROWS.length }));
+    const ul = el("ul", "banner-detail");
+    for (const row of SKIPPED_ROWS) ul.appendChild(el("li", "", row));
+    b.appendChild(ul);
+    box.appendChild(b);
   }
 }
 
@@ -870,6 +885,8 @@ function renderSettings() {
   $("backupsInput").value = STATE.settings.backupsDir || "";
   $("backupsInput").placeholder = STATE.backupsDir || "";
   $("backupsPath").textContent = STATE.backupsDir || "-";
+  const chk = $("showSkippedChk");
+  if (chk) chk.checked = !!(STATE.settings && STATE.settings.showSkippedRows);
   renderIdleSetting();
   renderPollSel();
 }
@@ -1020,6 +1037,27 @@ function bindSettings() {
   };
   $("saveBackupsBtn").addEventListener("click", () => saveBackupsDir($("backupsInput").value.trim()));
   $("resetBackupsBtn").addEventListener("click", () => saveBackupsDir(""));
+  const chk = $("showSkippedChk");
+  if (chk) {
+    chk.addEventListener("change", async () => {
+      try {
+        const settings = await invoke("set_prefs", {
+          language: null,
+          theme: null,
+          idleMinutes: null,
+          pollSeconds: null,
+          backupsDir: null,
+          showSkippedRows: chk.checked,
+        });
+        STATE.settings = settings;
+        $("skippedMsg").textContent = t("set.saved");
+        renderBanners();
+      } catch (e) {
+        chk.checked = !!(STATE && STATE.settings && STATE.settings.showSkippedRows);
+        $("skippedMsg").textContent = errText(e);
+      }
+    });
+  }
 }
 
 // ---------- about card + changelog + licenses ----------

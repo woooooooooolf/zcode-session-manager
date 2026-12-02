@@ -357,41 +357,67 @@ impl Store {
     }
 
     pub fn list_sessions(&self) -> Result<Vec<SessionSummary>> {
+        self.list_sessions_with_skipped().map(|(sessions, _)| sessions)
+    }
+
+    /// Like [`list_sessions`], but also returns human-readable descriptions of
+    /// any `session` rows that failed to map (e.g. corrupt column types), so
+    /// the UI can optionally surface them when the user turns the setting on.
+    pub fn list_sessions_with_skipped(&self) -> Result<(Vec<SessionSummary>, Vec<String>)> {
         let con = open_ro(&self.paths.db_path)?;
         let content_deleted = content_deleted_expr(&con, "s.");
         let mut stmt = con.prepare(&format!(
             "SELECT s.id, s.title, s.task_type, s.directory, s.parent_id, \
                     s.time_created, s.time_updated, {content_deleted}, \
                     (SELECT COUNT(*) FROM message m WHERE m.session_id = s.id), \
-                    (SELECT COUNT(*) FROM session c WHERE c.parent_id = s.id) \
+                    (SELECT COUNT(*) FROM session c WHERE c.parent_id = s.id), \
+                    s.rowid \
              FROM session s"
         ))?;
         let rows = stmt.query_map([], |r| {
-            let updated_ms = Self::col_ms(r, 6)?;
-            Ok(SessionSummary {
-                id: r.get(0)?,
-                title: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
-                task_type: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                project: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
-                parent_id: r.get(4)?,
-                created_ms: Self::col_ms(r, 5)?,
-                updated_ms,
-                freshness_ms: updated_ms,
-                deleted: r.get::<_, i64>(7)? != 0,
-                message_count: r.get(8).ok(),
-                child_count: r.get::<_, Option<i64>>(9)?.unwrap_or(0),
-                archived: false,
-                pinned: false,
-                ghost: false,
-                disk_bytes: 0,
-            })
+            let rowid: i64 = r.get(10).unwrap_or(-1);
+            let parse = || -> rusqlite::Result<SessionSummary> {
+                let updated_ms = Self::col_ms(r, 6)?;
+                Ok(SessionSummary {
+                    id: r.get(0)?,
+                    title: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    task_type: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    project: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                    parent_id: r.get(4)?,
+                    created_ms: Self::col_ms(r, 5)?,
+                    updated_ms,
+                    freshness_ms: updated_ms,
+                    deleted: r.get::<_, i64>(7)? != 0,
+                    message_count: r.get(8).ok(),
+                    child_count: r.get::<_, Option<i64>>(9)?.unwrap_or(0),
+                    archived: false,
+                    pinned: false,
+                    ghost: false,
+                    disk_bytes: 0,
+                })
+            };
+            Ok(parse().map_err(|e| {
+                if rowid >= 0 {
+                    format!("rowid {rowid}: {e}")
+                } else {
+                    e.to_string()
+                }
+            }))
         })?;
         let mut out: Vec<SessionSummary> = Vec::new();
+        let mut skipped: Vec<String> = Vec::new();
         for r in rows {
             match r {
-                Ok(s) => out.push(s),
-                // a row that fails mapping must not vanish silently
-                Err(e) => eprintln!("[zsm] list row skipped: {e}"),
+                Ok(Ok(s)) => out.push(s),
+                Ok(Err(msg)) => {
+                    eprintln!("[zsm] list row skipped: {msg}");
+                    skipped.push(msg);
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    eprintln!("[zsm] list row skipped: {msg}");
+                    skipped.push(msg);
+                }
             }
         }
         let flags = self.index_flags();
@@ -440,7 +466,7 @@ impl Store {
             }
             s.disk_bytes = disk::usage(&self.paths.cli_dir, &s.id);
         }
-        Ok(out)
+        Ok((out, skipped))
     }
 
     /// child session id → parent session id from `session_task_link` (ZCode
@@ -946,16 +972,19 @@ impl Store {
     }
 
     fn integrity_snapshot(&self) -> Vec<DbCheck> {
-        vec![
-            DbCheck {
-                db: "db.sqlite".into(),
-                status: integrity::check_db(&self.paths.db_path),
-            },
-            DbCheck {
+        let mut out = vec![DbCheck {
+            db: "db.sqlite".into(),
+            status: integrity::check_db(&self.paths.db_path),
+        }];
+        // A CLI-only data directory has no v2/tasks-index.sqlite; compat::check
+        // already warns about it and backup/delete_index skip it cleanly.
+        if self.paths.tasks_db.is_file() {
+            out.push(DbCheck {
                 db: "tasks-index.sqlite".into(),
                 status: integrity::check_db(&self.paths.tasks_db),
-            },
-        ]
+            });
+        }
+        out
     }
 
     fn delete_content(&self, ids: &[String]) -> Result<Vec<RowCount>> {

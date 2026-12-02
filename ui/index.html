@@ -121,6 +121,17 @@
         <code id="backupsPath" class="small"></code>
         <p id="backupsMsg" class="msg"></p>
       </div>
+      <div class="panel">
+        <label for="showSkippedChk" data-i18n="set.skippedTitle">Unparseable session rows</label>
+        <div class="row">
+          <label class="filter-chip" style="cursor:pointer">
+            <input id="showSkippedChk" type="checkbox" />
+            <span data-i18n="set.skippedLabel">Show warning banner for rows that fail to parse</span>
+          </label>
+        </div>
+        <p class="muted" data-i18n="set.skippedHint"></p>
+        <p id="skippedMsg" class="msg"></p>
+      </div>
     </section>
 
     <!-- help: full-window tab -->

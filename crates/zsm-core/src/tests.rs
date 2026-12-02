@@ -1230,6 +1230,56 @@ fn cascade_reaches_view_sort_hints_and_activity_child_rows() {
 }
 
 #[test]
+fn cli_only_layout_without_tasks_index_can_list_and_delete() {
+    let fx = make_fixture();
+    std::fs::remove_file(&fx.paths.tasks_db).unwrap();
+    let _ = std::fs::remove_file(crate::backup::sidecar(&fx.paths.tasks_db, "-wal"));
+    let _ = std::fs::remove_file(crate::backup::sidecar(&fx.paths.tasks_db, "-shm"));
+
+    let compat = crate::compat::check(&fx.paths);
+    assert!(compat.ok, "missing index is a warning, not a blocker");
+    let before = fx.store.list_sessions().unwrap();
+    assert!(before.iter().any(|s| s.id == ROOT));
+
+    let res = fx.store.execute_delete(&[ROOT.to_string()]).unwrap();
+    assert!(res.integrity.passed, "integrity check passes for db.sqlite alone");
+    assert!(!res.integrity.restored);
+    assert_eq!(res.integrity.details.len(), 1);
+    assert_eq!(res.integrity.details[0].db, "db.sqlite");
+    assert!(
+        res.warnings.iter().any(|w| w.contains("tasks index missing")),
+        "expected warning about skipped index cleanup, got {:?}",
+        res.warnings
+    );
+
+    let after = fx.store.list_sessions().unwrap();
+    assert!(!after.iter().any(|s| s.id == ROOT));
+    assert!(after.iter().any(|s| s.id == KEEP));
+}
+
+#[test]
+fn list_sessions_with_skipped_reports_unparseable_rows() {
+    let fx = make_fixture();
+    let con = Connection::open(fx.paths.db_path.clone()).unwrap();
+    con.execute(
+        "INSERT INTO session (id, parent_id, directory, title, time_created, time_updated) \
+         VALUES (X'DEADBEEF', NULL, 'D:\\proj\\demo', 'corrupt-id', 1000, 2000)",
+        [],
+    )
+    .unwrap();
+    con.close().unwrap();
+
+    let (sessions, skipped) = fx.store.list_sessions_with_skipped().unwrap();
+    assert!(sessions.iter().any(|s| s.id == ROOT));
+    assert_eq!(skipped.len(), 1, "the BLOB-id row must be reported: {skipped:?}");
+    assert!(
+        skipped[0].contains("rowid"),
+        "expected rowid in skipped description: {}",
+        skipped[0]
+    );
+}
+
+#[test]
 fn compat_flags_session_task_link_shape() {
     let fx = make_fixture();
     let con = Connection::open(fx.paths.db_path.clone()).unwrap();
