@@ -3,8 +3,12 @@
 All notable changes to this project are documented in this file. 所有显著变更记录于此。
 The format is based on [Keep a Changelog](https://keepachangelog.com/); tags are `V`-prefixed (`V1.3.0`).
 
-## [Unreleased]
+## [1.7.0] - 2026-12-02
 <!-- zh -->
+**已基于 ZCode V4.1.2（实测 2026-12-02）验证数据库与磁盘布局兼容性：** `cli/db/db.sqlite`（26 张表）与 `v2/tasks-index.sqlite`（17 张表）无新增未覆盖的会话关联表或破坏性列变更，完全兼容。
+### 新增
+- 支持缺少 `v2/tasks-index.sqlite` 的 CLI-only 数据目录：完整性检查与删除流程仅在索引库存在时才纳入它，缺失时可正常浏览与删除（跳过索引备份与清理并给出警告）。
+- 设置页新增“无法解析的会话行”运行时开关（默认关闭）：开启后，若数据库中存在损坏或无法解析的会话行，将在会话列表顶部以警告横幅列出对应 `rowid` 与原因。
 ### 变更
 - README（中/英）重新定位：ZCode 已在「已归档的会话」页内置删除乃至全部永久删除，旧的"官方只有归档"表述不再属实。新介绍如实说明官方能力，并阐述本工具的独立价值——独立解耦（不依赖运行中的 ZCode）、子会话树与状态细节（官方列表只显示根会话）、删除计划预览、备份/校验/自动恢复、残影条目清理。
 - 加固三处（目前均无已知触发路径）：打开外部链接时 URL 以带引号的单一参数交给 `cmd`，且只允许 `cmd` 不会当作语法或变量展开的字符；会话 ID 只有是“单个普通名字”时才会拼成磁盘路径，并明确排除 `exec/` 下所有会话共用的 `bash-startup` 与 `shell-snapshots`；目录大小统计增加深度上限。
@@ -26,6 +30,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/); tags are
 - 文案与国际化补缺：补上两个没有译文的错误码（原先界面直接显示 `err.no_dir` 这样的键名）；切换语言后轮询间隔下拉框随之更新；英文页脚“1 sessions”改为“1 session”；数据库文件缺失时的横幅改为如实说明（原先显示“完整性检查未通过，可尝试从备份恢复”）；因格式或完整性问题无法删除时，提示给出真实原因，而不是一律归咎于受限模式并写死“1 小时”；版本说明里跨行的英文条目合并回所属条目，不再拆成一串碎片段落；路径输入框恢复右键菜单（可右键粘贴），其它区域仍禁用；标记的悬浮提示去掉早已不对应的字母前缀。
 - 界面细节：阈值数字输入框套用主题样式（原先在深色 / 高对比度主题下是白底黑字的浏览器默认样式，还带有不跟随主题的步进按钮）；错误提示不再 6 秒后自动消失，而是保留到点击或按 Esc 关闭——受限模式下被拒绝的会话清单、兼容性问题等多行信息此前来不及看完；详情对话框只采纳最后一次点击的会话（先点 A 再点 B 时，A 的慢响应不会覆盖 B）；消息片段为 `null` 等异常数据时不再让“查看”整体报错。
 <!-- en -->
+**Verified against ZCode V4.1.2 (2026-12-02):** `cli/db/db.sqlite` (26 tables) and `v2/tasks-index.sqlite` (17 tables) introduce no uncovered session-linked tables or breaking column changes; fully compatible.
+### Added
+- Support CLI-only data directories without `v2/tasks-index.sqlite`: integrity checks and deletion only include the tasks index when the file is present, allowing both listing and deletion (with a warning that index cleanup was skipped).
+- Settings: added a runtime toggle (off by default) to show a warning banner listing any corrupt/unparseable session rows (with `rowid`) skipped during loading.
 ### Changed
 - README (zh/en) repositioned: ZCode now ships native deletion on the "Archived sessions"
   page, so the old "ZCode only offers archiving" pitch was no longer true. The new intro
