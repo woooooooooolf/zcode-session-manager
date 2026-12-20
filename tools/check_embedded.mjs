@@ -6,12 +6,12 @@
 //
 // Tauri embeds ui/ at compile time, brotli-compressed, so a plain grep on the
 // exe finds neither the old nor the new text. The compressed blobs it built
-// are kept under target/release/build/zsm-gui-*/out/tauri-codegen-assets/ (one
-// directory per build-script run; older ones stay behind). For each ui file
-// this finds the blob that decompresses to exactly that file, then checks that
-// the exe contains that very blob and that the bytes at that place decompress
-// back to the same content. Exits 1 when the exe predates ui/ or CHANGELOG.md,
-// and says what it saw instead.
+// are kept in a tauri-codegen-assets folder inside the app crate's build-script
+// output under target/release/build/ (one folder per build-script run; older
+// ones stay behind). For each ui file this finds the blob that decompresses to
+// exactly that file, then checks that the exe contains that very blob and that
+// the bytes at that place decompress back to the same content. Exits 1 when the
+// exe predates ui/ or CHANGELOG.md, and says what it saw instead.
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,7 +21,8 @@ const repo = process.argv[2]
   ? resolve(process.argv[2])
   : join(dirname(fileURLToPath(import.meta.url)), "..");
 const exePath = join(repo, "target", "release", "zsm-gui.exe");
-const assetsRoot = join(repo, "target", "release", "build");
+const buildRoot = join(repo, "target", "release", "build");
+const isAppDir = (name) => name === "zsm-gui" || name.startsWith("zsm-gui-");
 if (!existsSync(exePath)) {
   console.error(`no ${exePath} - run: cargo build --release -p zsm-gui`);
   process.exit(2);
@@ -33,11 +34,24 @@ const exe = readFileSync(exePath);
 const size = (bytes) => `${bytes.length.toLocaleString("en-US")} B`;
 
 // ---------- the build-script outputs, newest first ----------
-const runs = existsSync(assetsRoot)
-  ? readdirSync(assetsRoot)
-      .filter((name) => name.startsWith("zsm-gui-"))
-      .map((name) => join(assetsRoot, name, "out", "tauri-codegen-assets"))
-      .filter((dir) => existsSync(dir))
+// The folder lives in the app crate's build-script output, and Cargo has named
+// that output two ways: build/zsm-gui-<hash>/out up to Cargo 1.99, and
+// build/zsm-gui/<hash>/out since 1.100. Look for the folder, not for a path.
+function assetDirs(dir, depth) {
+  if (!existsSync(dir)) return [];
+  const found = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const full = join(dir, entry.name);
+    if (entry.name === "tauri-codegen-assets") found.push(full);
+    else if (depth > 1) found.push(...assetDirs(full, depth - 1));
+  }
+  return found;
+}
+const runs = existsSync(buildRoot)
+  ? readdirSync(buildRoot)
+      .filter(isAppDir)
+      .flatMap((name) => assetDirs(join(buildRoot, name), 3))
       .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)
   : [];
 
@@ -78,8 +92,20 @@ if (embedded) {
     }
   }
 } else {
-  problems.push("no build-script output matches ui/ - the release exe predates the current frontend; run: cargo build --release -p zsm-gui");
-  console.log(`  build-script runs with an assets folder: ${runs.length}`);
+  problems.push(
+    runs.length
+      ? "no build-script output matches ui/ - the release exe predates the current frontend; run: cargo build --release -p zsm-gui"
+      : `no tauri-codegen-assets folder under ${relative(repo, buildRoot)} - the app was not built into this target directory; run: cargo build --release -p zsm-gui`,
+  );
+  console.log(`  build-script outputs with a tauri-codegen-assets folder: ${runs.length}`);
+  if (!runs.length && existsSync(buildRoot)) {
+    const appDirs = readdirSync(buildRoot).filter(isAppDir);
+    console.log(`  app crate entries under ${relative(repo, buildRoot)}: ${appDirs.join(", ") || "none"}`);
+    for (const name of appDirs.slice(0, 4)) {
+      const entries = readdirSync(join(buildRoot, name));
+      console.log(`    ${name}: ${entries.slice(0, 6).join(", ")}${entries.length > 6 ? ", ..." : ""}`);
+    }
+  }
   for (const { dir, blobs, unreadable, found } of seen.slice(0, 3)) {
     console.log(`  ${relative(repo, dir)}: ${blobs.length} blob(s), ${unreadable} not decompressable, ${found.size} of ${uiFiles.length} ui files matched verbatim`);
   }
@@ -120,6 +146,6 @@ for (const problem of problems) console.log(`PROBLEM ${problem}`);
 console.log(
   problems.length
     ? `RESULT: ${problems.length} problem(s)`
-    : `RESULT: zsm-gui.exe carries the current ui/ and CHANGELOG.md (build-script run ${relative(repo, embedded.dir).split(/[\\/]/)[2]})`,
+    : `RESULT: zsm-gui.exe carries the current ui/ and CHANGELOG.md (blobs from ${relative(repo, dirname(embedded.dir))})`,
 );
 process.exit(problems.length ? 1 : 0);
