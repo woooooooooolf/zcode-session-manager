@@ -8,9 +8,16 @@ use std::collections::HashSet;
 
 /// db.sqlite tables deleted by session_id. Optional at runtime — missing tables
 /// are skipped during deletion — but a *present* table must have `session_id`.
+///
+/// The order is the delete order and is child-first. The bundled SQLite is
+/// built with SQLITE_DEFAULT_FOREIGN_KEYS=1, and the real schema hangs a part
+/// on its message with `ON DELETE CASCADE`: with `message` first, that DELETE
+/// took the parts along through the foreign key, the `part` step found nothing
+/// left and reported 0 rows - the largest table was missing from the result
+/// of every real deletion.
 pub const CHILD_TABLES: &[&str] = &[
-    "message",
     "part",
+    "message",
     "session_entry",
     "session_input",
     "session_target",

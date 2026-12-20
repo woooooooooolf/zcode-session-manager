@@ -20,27 +20,51 @@ fn temp_dir() -> PathBuf {
     d
 }
 
+/// The session-scoped part of the real schema, foreign keys included. They
+/// matter: the bundled SQLite is built with SQLITE_DEFAULT_FOREIGN_KEYS=1, so
+/// every connection zsm opens enforces them, and ZCode hangs most child rows
+/// on their parent with ON DELETE CASCADE - a DELETE on the parent takes the
+/// children along before zsm's own step for that table runs. Without them the
+/// tests would run under other rules than the real databases.
 const DB_SCHEMA: &str = "
 CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, title TEXT,
     task_type TEXT DEFAULT 'interactive', time_created INTEGER, time_updated INTEGER);
-CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, sequence INTEGER, data TEXT);
-CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, sequence INTEGER, data TEXT);
-CREATE TABLE session_entry (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, data TEXT);
-CREATE TABLE session_input (id TEXT PRIMARY KEY, session_id TEXT, kind TEXT);
-CREATE TABLE session_target (session_id TEXT, target_id TEXT);
-CREATE TABLE todo (session_id TEXT, content TEXT);
-CREATE TABLE tool_usage (id TEXT PRIMARY KEY, session_id TEXT, tool_name TEXT);
-CREATE TABLE turn_usage (session_id TEXT, turn_id TEXT, output_tokens INTEGER);
-CREATE TABLE model_usage (id TEXT PRIMARY KEY, session_id TEXT, model_id TEXT, input_tokens INTEGER, output_tokens INTEGER);
+CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, sequence INTEGER, data TEXT,
+    FOREIGN KEY (session_id) REFERENCES session(id) ON DELETE CASCADE);
+CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, sequence INTEGER, data TEXT,
+    FOREIGN KEY (message_id) REFERENCES message(id) ON DELETE CASCADE);
+CREATE TABLE session_entry (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, data TEXT,
+    FOREIGN KEY (session_id) REFERENCES session(id) ON DELETE CASCADE);
+CREATE TABLE session_input (id TEXT PRIMARY KEY, session_id TEXT, kind TEXT,
+    FOREIGN KEY (session_id) REFERENCES session(id) ON DELETE CASCADE);
+CREATE TABLE session_target (session_id TEXT, target_id TEXT,
+    FOREIGN KEY (session_id) REFERENCES session(id) ON DELETE CASCADE);
+CREATE TABLE todo (session_id TEXT, content TEXT,
+    FOREIGN KEY (session_id) REFERENCES session(id) ON DELETE CASCADE);
+CREATE TABLE tool_usage (id TEXT PRIMARY KEY, session_id TEXT, tool_name TEXT,
+    FOREIGN KEY (session_id) REFERENCES session(id) ON DELETE CASCADE);
+CREATE TABLE turn_usage (session_id TEXT, turn_id TEXT, output_tokens INTEGER,
+    FOREIGN KEY (session_id) REFERENCES session(id) ON DELETE CASCADE);
+CREATE TABLE model_usage (id TEXT PRIMARY KEY, session_id TEXT, model_id TEXT, input_tokens INTEGER, output_tokens INTEGER,
+    FOREIGN KEY (session_id) REFERENCES session(id) ON DELETE CASCADE);
 CREATE TABLE input_history (id TEXT PRIMARY KEY, project_id TEXT, session_id TEXT, text TEXT);
-CREATE TABLE session_task_link (id TEXT PRIMARY KEY, parent_session_id TEXT, child_session_id TEXT);
-CREATE TABLE workflow_run (id TEXT PRIMARY KEY, parent_session_id TEXT);
-CREATE TABLE workflow_event (id TEXT PRIMARY KEY, run_id TEXT);
-CREATE TABLE workflow_activity (id TEXT PRIMARY KEY, run_id TEXT, child_session_id TEXT);
+CREATE TABLE session_task_link (id TEXT PRIMARY KEY, parent_session_id TEXT, child_session_id TEXT,
+    FOREIGN KEY (child_session_id) REFERENCES session(id) ON DELETE CASCADE,
+    FOREIGN KEY (parent_session_id) REFERENCES session(id) ON DELETE SET NULL);
+CREATE TABLE workflow_run (id TEXT PRIMARY KEY, parent_session_id TEXT,
+    FOREIGN KEY (parent_session_id) REFERENCES session(id) ON DELETE SET NULL);
+CREATE TABLE workflow_event (id TEXT PRIMARY KEY, run_id TEXT,
+    FOREIGN KEY (run_id) REFERENCES workflow_run(id) ON DELETE CASCADE);
+CREATE TABLE workflow_activity (id TEXT PRIMARY KEY, run_id TEXT, child_session_id TEXT,
+    FOREIGN KEY (run_id) REFERENCES workflow_run(id) ON DELETE CASCADE,
+    FOREIGN KEY (child_session_id) REFERENCES session(id) ON DELETE SET NULL);
 CREATE TABLE dwf_run (id TEXT PRIMARY KEY, parent_session_id TEXT);
-CREATE TABLE dwf_node (id INTEGER PRIMARY KEY, run_id TEXT);
-CREATE TABLE dwf_event (id INTEGER PRIMARY KEY, run_id TEXT);
-CREATE TABLE dwf_actor (id INTEGER PRIMARY KEY, run_id TEXT, session_id TEXT);
+CREATE TABLE dwf_node (id INTEGER PRIMARY KEY, run_id TEXT,
+    FOREIGN KEY (run_id) REFERENCES dwf_run(id) ON DELETE CASCADE);
+CREATE TABLE dwf_event (id INTEGER PRIMARY KEY, run_id TEXT,
+    FOREIGN KEY (run_id) REFERENCES dwf_run(id) ON DELETE CASCADE);
+CREATE TABLE dwf_actor (id INTEGER PRIMARY KEY, run_id TEXT, session_id TEXT,
+    FOREIGN KEY (run_id) REFERENCES dwf_run(id) ON DELETE CASCADE);
 CREATE TABLE permission (id TEXT PRIMARY KEY, project_id TEXT, data TEXT);
 CREATE TABLE session_purge (session_id TEXT, root_id TEXT, operation_id TEXT, state TEXT);
 CREATE TABLE session_runtime_presence (session_id TEXT, owner_id TEXT, process_id INTEGER);
@@ -1279,12 +1303,65 @@ fn list_sessions_with_skipped_reports_unparseable_rows() {
     );
 }
 
+/// The statistics of a deletion must say, per table, what the plan promised.
+/// ZCode's schema hangs parts on messages (`ON DELETE CASCADE`) and the
+/// bundled SQLite enforces foreign keys, so the `message` delete took the
+/// parts along: the `part` step that ran after it found nothing left and
+/// reported 0 - the largest table was missing from the result of every real
+/// deletion although its rows were of course gone. Found by rehearsing a
+/// deletion on a snapshot copy of a real data directory (2026-12-20); the
+/// foreign keys in DB_SCHEMA reproduce it here.
+#[test]
+fn delete_result_counts_every_table_like_the_plan_did() {
+    let fx = make_fixture();
+    let con = crate::util::open_ro(&fx.paths.db_path).unwrap();
+    let enforced: i64 = con
+        .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+        .unwrap();
+    con.close().unwrap();
+    assert_eq!(
+        enforced, 1,
+        "the bundled SQLite must enforce foreign keys, or this test proves nothing"
+    );
+
+    let plan = fx.store.plan_delete(&[ROOT.to_string()]).unwrap();
+    let planned_parts = plan.counts.iter().find(|c| c.table == "part").unwrap().rows;
+    assert_eq!(
+        planned_parts, 5,
+        "ROOT and CHILD have five messages, one part each"
+    );
+
+    let res = fx.store.execute_delete(&[ROOT.to_string()]).unwrap();
+    for c in &res.deleted {
+        let planned = plan
+            .counts
+            .iter()
+            .find(|p| p.table == c.table)
+            .unwrap()
+            .rows;
+        assert_eq!(
+            c.rows, planned,
+            "{}: {} deleted, {} planned",
+            c.table, c.rows, planned
+        );
+    }
+    assert_eq!(
+        res.deleted.iter().map(|c| c.rows).sum::<i64>(),
+        plan.counts.iter().map(|c| c.rows).sum::<i64>()
+    );
+}
+
 #[test]
 fn compat_flags_session_task_link_shape() {
     let fx = make_fixture();
     let con = Connection::open(fx.paths.db_path.clone()).unwrap();
-    con.execute_batch("ALTER TABLE session_task_link DROP COLUMN child_session_id;")
-        .unwrap();
+    // a column a foreign key names cannot be dropped, so rebuild the table
+    // the way a client that predates the column would have created it
+    con.execute_batch(
+        "DROP TABLE session_task_link;
+         CREATE TABLE session_task_link (id TEXT PRIMARY KEY, parent_session_id TEXT);",
+    )
+    .unwrap();
     con.close().unwrap();
     let report = crate::compat::check(&fx.paths);
     assert!(!report.ok);
