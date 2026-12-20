@@ -23,5 +23,11 @@ jobs:
       - name: Test core
         run: cargo test -p zsm-core
 
+      - name: Frontend consistency
+        run: node tools/check_ui.mjs
+
       - name: Build app (release)
         run: cargo build --release -p zsm-gui
+
+      - name: The built exe carries the current frontend and changelog
+        run: node tools/check_embedded.mjs
