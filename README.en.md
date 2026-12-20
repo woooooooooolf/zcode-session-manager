@@ -78,9 +78,13 @@ cargo test -p zsm-core                # core unit tests (throwaway fake database
 cargo tauri dev                       # run in development
 cargo build --release -p zsm-gui      # build the portable single file
 cargo tauri build                     # build the NSIS installer
+node tools/check_ui.mjs               # static consistency of the frontend (ids, translation keys, placeholders)
+node tools/check_embedded.mjs         # the release exe carries the current frontend and changelog (build first)
 ```
 
 Pushing a `V*` tag makes GitHub Actions test, build and publish the Release automatically.
+
+The compatibility audit to run after a ZCode update is described in [tools/audit/README.md](tools/audit/README.md).
 
 ## License
 

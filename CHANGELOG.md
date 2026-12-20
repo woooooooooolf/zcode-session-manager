@@ -7,11 +7,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/); tags are
 <!-- zh -->
 ### 变更
 - 已基于 ZCode 4.2.1（桌面 4.2.1.11467 / 引擎 0.18.4，实测 2026-12-20）复核，完全兼容：相较 4.1.2 仅新增三个可空列（`dwf_run.quota_resume_json`、`tasks.pinned_revision`、`tasks.archived_revision`）和两个只在插入 / 更新时触发的索引触发器，磁盘上没有新增按会话存放的位置。除在真实数据上运行列表、删除计划与详情外，并首次在真实数据库的快照副本上完整演练了备份、级联删除（含受限模式的拒绝与放行）、完整性校验与恢复。
+- 仓库新增兼容性审计工具：`tools/audit/` 下的只读探测脚本，以及 `cargo run -p zsm-core --example livecheck`（在真实数据上只读运行现有逻辑）和 `--example dryrun`（仅在快照副本上演练备份、删除、校验与恢复）；步骤见 `tools/audit/README.md`。另有两个不依赖 npm 的前端检查：`tools/check_ui.mjs`（元素 id、翻译键、占位符）与 `tools/check_embedded.mjs`（确认 release 程序内嵌的是当前前端）。
 ### 修复
 - 删除结果的分表统计一直漏掉 `part`（消息片段，通常是最大的一张表）：ZCode 的 schema 用 `ON DELETE CASCADE` 外键把片段挂在消息上，而 zsm 内置的 SQLite 默认启用外键——原先先删 `message`，片段已被 SQLite 顺带级联删除，轮到 `part` 时已无行可删，结果里便显示 0（数据其实已删净，删除计划里的数字也是对的）。现在 `part` 先于 `message` 删除，结果统计与计划逐表一致。测试夹具补上了真实 schema 的外键，此前测试运行在与真实数据库不同的规则下。
 <!-- en -->
 ### Changed
 - Verified against ZCode 4.2.1 (desktop 4.2.1.11467 / engine 0.18.4, 2026-12-20) - fully compatible. Compared with 4.1.2 it only adds three nullable columns (`dwf_run.quota_resume_json`, `tasks.pinned_revision`, `tasks.archived_revision`) and two index triggers that fire on insert / update only, and no new per-session location appeared on disk. Besides running the list, the delete plans and the detail view on the live data, a backup, a cascade delete (limited mode refusals and allowances included), the integrity check and a restore were rehearsed for the first time on a snapshot copy of the real databases.
+- The repository now carries the compatibility audit: the read-only probes under `tools/audit/`, plus `cargo run -p zsm-core --example livecheck` (the shipped logic on the real data, read-only) and `--example dryrun` (backup, delete, verify and restore, on a snapshot copy only) - steps in `tools/audit/README.md`. Two npm-free frontend checks come with it: `tools/check_ui.mjs` (ids, translation keys, placeholders) and `tools/check_embedded.mjs` (the release exe carries the current frontend).
 ### Fixed
 - The per-table statistics of a deletion had always left out `part` (the message parts, usually the largest table). ZCode's schema hangs parts on messages through an `ON DELETE CASCADE` foreign key and zsm's bundled SQLite enforces foreign keys: with `message` deleted first, SQLite took the parts along, the `part` step found nothing left and reported 0 (the rows were gone all the same, and the plan showed the right number). `part` is now deleted before `message` and the statistics match the plan table by table. The test fixture carries the foreign keys of the real schema; the tests used to run under different rules than the real databases.
 

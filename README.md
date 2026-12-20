@@ -66,9 +66,13 @@ cargo test -p zsm-core                # 核心逻辑单元测试（临时伪库�
 cargo tauri dev                       # 开发运行
 cargo build --release -p zsm-gui      # 构建免安装单文件
 cargo tauri build                     # 构建 NSIS 安装包
+node tools/check_ui.mjs               # 前端静态一致性检查（元素 id、翻译键、占位符）
+node tools/check_embedded.mjs         # 确认 release 程序内嵌的是当前前端与变更日志（需先构建）
 ```
 
 推送 `V*` 标签时，GitHub Actions 会自动完成测试、构建与 Release 发布。
+
+ZCode 更新后的兼容性审计步骤见 [tools/audit/README.md](tools/audit/README.md)。
 
 ## 许可证
 
