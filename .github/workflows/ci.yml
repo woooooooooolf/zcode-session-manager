@@ -29,5 +29,8 @@ jobs:
       - name: Build app (release)
         run: cargo build --release -p zsm-gui
 
-      - name: The built exe carries the current frontend and changelog
-        run: node tools/check_embedded.mjs
+          - name: The built exe carries the current frontend and changelog
+            run: node tools/check_embedded.mjs
+
+          - name: That check fails as it should on a stale build
+            run: node tools/selftest_embedded.mjs

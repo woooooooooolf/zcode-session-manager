@@ -80,6 +80,7 @@ cargo build --release -p zsm-gui      # build the portable single file
 cargo tauri build                     # build the NSIS installer
 node tools/check_ui.mjs               # static consistency of the frontend (ids, translation keys, placeholders)
 node tools/check_embedded.mjs         # the release exe carries the current frontend and changelog (build first)
+node tools/selftest_embedded.mjs      # that check proved against fake stale builds, so it cannot pass silently (build first)
 ```
 
 Pushing a `V*` tag makes GitHub Actions test, build and publish the Release automatically.
